@@ -1,3 +1,4 @@
+import java.util.Properties
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
@@ -24,7 +25,7 @@ android {
     }
 
     val keystorePropsFile = rootProject.file("keystore.properties")
-    val keystoreProps = java.util.Properties()
+    val keystoreProps = Properties()
     val hasKeystoreProps = if (keystorePropsFile.isFile) {
         keystorePropsFile.inputStream().use { keystoreProps.load(it) }
         val storePath = keystoreProps.getProperty("storeFile")?.trim().orEmpty()
