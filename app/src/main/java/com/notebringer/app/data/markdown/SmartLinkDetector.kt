@@ -39,9 +39,9 @@ object SmartLinkDetector {
     // 2) Parenthesized area code (xxx) xxx-xxxx or (xxx) xxx xxxx
     // 3) Separated groups xxx-xxx-xxxx or xxx xxx xxxx (at least 10 digits total)
     private val phoneRegex = Regex(
-        "(?:\\+\\d{1,3}[\\s.-]?(?:\\(\\d{2,4}\\)[\\s.-]?)?\\d{2,5}(?:[\\s.-]?\\d{2,5}){1,3}|" +
+        "(?<![\\p{L}\\p{N}_])(?:\\+\\d{1,3}[\\s.-]?(?:\\(\\d{2,4}\\)[\\s.-]?)?\\d{2,5}(?:[\\s.-]?\\d{2,5}){1,3}|" +
             "\\(\\d{3,4}\\)[\\s.-]?\\d{3,4}[\\s.-]?\\d{4}|" +
-            "\\b\\d{3}[-\\s]\\d{3}[-\\s]\\d{4}\\b)"
+            "\\d{3}[-\\s]\\d{3}[-\\s]\\d{4})(?![\\p{L}\\p{N}_])"
     )
 
     private val isoDateRegex = Regex("\\b(\\d{4})-(\\d{2})-(\\d{2})\\b")
@@ -207,12 +207,19 @@ object SmartLinkDetector {
         var s = raw
         while (s.isNotEmpty()) {
             val last = s.last()
-            if (last in charArrayOf('.', ',', ';', ':', '!', '?', '\'')) {
+            if (last in URL_TRAILING_PUNCTUATION) {
                 s = s.dropLast(1)
             } else if (last == ')') {
-                val opens = s.count { it == '(' }
-                val closes = s.count { it == ')' }
-                if (closes > opens) {
+                // Keep closing parentheses that balance a Wikipedia style path, but trim
+                // closing punctuation that has no matching opener in the URL.
+                var depth = 0
+                for (ch in s) {
+                    when (ch) {
+                        '(' -> depth++
+                        ')' -> depth--
+                    }
+                }
+                if (depth < 0) {
                     s = s.dropLast(1)
                 } else {
                     break
@@ -223,6 +230,8 @@ object SmartLinkDetector {
         }
         return s
     }
+
+    private val URL_TRAILING_PUNCTUATION = setOf('.', ',', ';', ':', '!', '?', '\'')
 
     private fun hasDisqualifyingNumericNeighbor(text: String, start: Int, end: Int): Boolean {
         val before = text.getOrNull(start - 1)

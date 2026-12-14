@@ -206,15 +206,16 @@ object ShapeSnapRecognizer {
         active: List<Point2D>,
         brushSizePt: Float
     ): RecognizedShape? {
-        // Test 1: Pure straight line
+        // A shallow terminal hook can still look nearly straight over the full stroke.
+        // Check for an arrow before allowing the line fit to absorb that geometry.
+        recognizeArrow(active, brushSizePt)?.let { return it }
+
+        // Test 2: Pure straight line
         val lineFit = evaluateLineFit(active.first(), active.last(), active)
         if (lineFit.maxPerpRatio <= 0.08f && lineFit.rmsRatio <= 0.045f) {
             val (snappedStart, snappedEnd) = snapLineAngles(active.first(), active.last())
             return RecognizedShape.Line(snappedStart, snappedEnd)
         }
-
-        // Test 2: Arrow (long straight shaft + brief terminal hook/chevron)
-        recognizeArrow(active, brushSizePt)?.let { return it }
 
         return null
     }
