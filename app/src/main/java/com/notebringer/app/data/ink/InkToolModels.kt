@@ -2,8 +2,8 @@ package com.notebringer.app.data.ink
 
 import androidx.ink.brush.Brush
 import androidx.ink.brush.BrushFamily
+import androidx.ink.brush.InputToolType
 import androidx.ink.brush.StockBrushes
-import androidx.ink.strokes.InputToolType
 import androidx.ink.strokes.MutableStrokeInputBatch
 import androidx.ink.strokes.Stroke
 import androidx.ink.strokes.StrokeInput
@@ -197,7 +197,7 @@ object InkBrushFactory {
         val batch = MutableStrokeInputBatch()
         var elapsed = 0L
         points.forEachIndexed { idx, (px, py) ->
-            batch.addOrThrow(
+            batch.add(
                 type = toolType,
                 x = px,
                 y = py,

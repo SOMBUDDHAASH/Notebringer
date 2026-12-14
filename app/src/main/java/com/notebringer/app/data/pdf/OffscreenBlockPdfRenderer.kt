@@ -61,7 +61,7 @@ class OffscreenBlockPdfRenderer @Inject constructor(
         val draw: (canvas: Canvas, originXPt: Float, originYPt: Float) -> Unit
     )
 
-    private sealed interface DrawElement {
+    private interface DrawElement {
         val topPt: Float
         val bottomPt: Float
         fun draw(canvas: Canvas, originXPt: Float, originYPt: Float)

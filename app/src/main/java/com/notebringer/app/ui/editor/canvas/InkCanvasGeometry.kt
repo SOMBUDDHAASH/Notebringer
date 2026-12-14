@@ -172,7 +172,7 @@ object InkCanvasGeometry {
         val scratch = StrokeInput()
         for (i in 0 until batch.size) {
             batch.populate(i, scratch)
-            shifted.addOrThrow(
+            shifted.add(
                 type = scratch.toolType,
                 x = scratch.x - pageDocLeftPt,
                 y = scratch.y - pageDocTopPt,

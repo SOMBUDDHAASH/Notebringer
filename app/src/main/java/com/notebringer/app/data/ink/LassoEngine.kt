@@ -269,7 +269,7 @@ object LassoEngine {
         val scratch = StrokeInput()
         for (i in 0 until batch.size) {
             batch.populate(i, scratch)
-            nextBatch.addOrThrow(
+            nextBatch.add(
                 type = scratch.toolType,
                 x = mapX(scratch.x),
                 y = mapY(scratch.y),

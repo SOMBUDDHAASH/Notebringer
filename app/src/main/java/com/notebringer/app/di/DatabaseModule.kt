@@ -2,6 +2,7 @@ package com.notebringer.app.di
 
 import android.content.Context
 import androidx.room.Room
+import androidx.room.RoomDatabase
 import com.notebringer.app.data.local.NotebringerDatabase
 import com.notebringer.app.data.local.dao.ContentBlockDao
 import com.notebringer.app.data.local.dao.FolderDao

@@ -113,7 +113,7 @@ object StrokeEraserEngine {
                 for (pt in run) {
                     val normalizedTime = (pt.elapsedTimeMillis - baseElapsed).coerceAtLeast(lastElapsed + 1L)
                     lastElapsed = normalizedTime
-                    newBatch.addOrThrow(
+                    newBatch.add(
                         type = pt.toolType,
                         x = pt.x,
                         y = pt.y,

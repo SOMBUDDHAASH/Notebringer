@@ -29,7 +29,7 @@ class InkFileCodecTest {
     ): PersistedStroke {
         val batch = MutableStrokeInputBatch()
         for (i in 0..8) {
-            batch.addOrThrow(
+            batch.add(
                 type = InputToolType.STYLUS,
                 x = 20f + i * 12f,
                 y = 50f + i * 2f,

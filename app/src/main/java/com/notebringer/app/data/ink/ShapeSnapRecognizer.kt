@@ -1,6 +1,6 @@
 package com.notebringer.app.data.ink
 
-import androidx.ink.strokes.InputToolType
+import androidx.ink.brush.InputToolType
 import androidx.ink.strokes.StrokeInput
 import java.util.UUID
 import kotlin.math.PI
