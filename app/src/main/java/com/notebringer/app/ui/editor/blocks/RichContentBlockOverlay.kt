@@ -271,9 +271,6 @@ fun RichContentBlockOverlay(
             onClick = {
                 if (isInteractive) {
                     onSelect()
-                    if (block.type == ContentBlockType.TEXT_BOX && !block.isEditingRaw) {
-                        onToggleEditRaw()
-                    }
                 }
             },
             enabled = isInteractive

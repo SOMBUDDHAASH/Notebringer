@@ -257,10 +257,21 @@ class EditorViewModel @Inject constructor(
         val sortedPageContents = noteWithPages.pages.sortedBy { it.page.pageIndex }
         val sortedPages = sortedPageContents.map { it.page }
 
+        val previousEditingIds = _uiState.value.blocksByPage.values
+            .asSequence()
+            .flatten()
+            .filter { it.isEditingRaw }
+            .mapTo(HashSet()) { it.id }
+        val isInitialLoad = _uiState.value.note == null
+
         val mergedBlocksByPage = sortedPageContents.associate { pwc ->
             val persistedList = pwc.contentBlocks
                 .filterNot { it.id in dirtyBlockDeletes }
-                .map { persisted -> dirtyBlockUpserts[persisted.id] ?: persisted }
+                .map { persisted ->
+                    val resolved = dirtyBlockUpserts[persisted.id] ?: persisted
+                    val liveEditing = !isInitialLoad && (resolved.id in previousEditingIds || dirtyBlockUpserts[resolved.id]?.isEditingRaw == true)
+                    if (resolved.isEditingRaw != liveEditing) resolved.copy(isEditingRaw = liveEditing) else resolved
+                }
                 .toMutableList()
 
             val existingIds = persistedList.map { it.id }.toHashSet()
@@ -338,6 +349,7 @@ class EditorViewModel @Inject constructor(
     }
 
     fun selectInkTool(toolType: InkToolType) {
+        finishRawEditingAllBlocks()
         _uiState.update { state ->
             val switchingFromDifferentTool = state.activeInkTool != toolType
             state.copy(
@@ -356,6 +368,7 @@ class EditorViewModel @Inject constructor(
     }
 
     fun selectEraserTool() {
+        finishRawEditingAllBlocks()
         _uiState.update {
             it.copy(
                 activeToolMode = ActiveToolMode.ERASER,
@@ -370,6 +383,7 @@ class EditorViewModel @Inject constructor(
     }
 
     fun selectLassoTool() {
+        finishRawEditingAllBlocks()
         _uiState.update {
             it.copy(
                 activeToolMode = ActiveToolMode.LASSO,
@@ -409,6 +423,7 @@ class EditorViewModel @Inject constructor(
     }
 
     fun selectBlock(blockId: String?) {
+        finishRawEditingAllBlocks(openTextBoxBlockId = blockId)
         _uiState.update { it.copy(selectedBlockId = blockId) }
     }
 
@@ -441,6 +456,7 @@ class EditorViewModel @Inject constructor(
     }
 
     fun applyPreset(preset: BrushPreset) {
+        finishRawEditingAllBlocks()
         _uiState.update {
             it.copy(
                 activeToolMode = ActiveToolMode.BRUSH,
@@ -773,6 +789,7 @@ class EditorViewModel @Inject constructor(
     }
 
     private fun addNewBlock(block: ContentBlockEntity, enterInteractMode: Boolean) {
+        finishRawEditingAllBlocks(openTextBoxBlockId = if (block.isEditingRaw) block.id else null)
         val existing = _uiState.value.blocksByPage[block.pageId].orEmpty()
         val updated = existing + block
         dirtyBlockDeletes.remove(block.id)
@@ -1391,6 +1408,63 @@ class EditorViewModel @Inject constructor(
             insertImagesFromUris(output.pageImageUris)
         } else {
             postStatusMessage("No scanned pages were returned")
+        }
+    }
+
+    private fun finishRawEditingAllBlocks(openTextBoxBlockId: String? = null) {
+        val currentMap = _uiState.value.blocksByPage
+        var anyModified = false
+        val now = System.currentTimeMillis()
+        val updatedMap = LinkedHashMap<String, List<ContentBlockEntity>>(currentMap.size)
+
+        for ((pageId, list) in currentMap) {
+            var listModified = false
+            val nextList = list.map { block ->
+                val shouldBeTextEditing = openTextBoxBlockId != null &&
+                    block.id == openTextBoxBlockId &&
+                    block.type == ContentBlockType.TEXT_BOX
+                val keepCurrentEditing = openTextBoxBlockId != null &&
+                    block.id == openTextBoxBlockId &&
+                    block.isEditingRaw
+
+                if (block.isEditingRaw && !keepCurrentEditing && !shouldBeTextEditing) {
+                    val beforeContent = rawEditStartSnapshots.remove(block.id) ?: block.rawContent
+                    if (beforeContent != block.rawContent) {
+                        historyManager.record(
+                            BlockEditorCommand.UpdateBlockContent(
+                                pageId = pageId,
+                                blockId = block.id,
+                                beforeContent = beforeContent,
+                                afterContent = block.rawContent,
+                                beforeEditingRaw = true,
+                                afterEditingRaw = false
+                            )
+                        )
+                    }
+                    val closed = block.copy(isEditingRaw = false, updatedAt = now)
+                    dirtyBlockDeletes.remove(closed.id)
+                    dirtyBlockUpserts[closed.id] = closed
+                    listModified = true
+                    anyModified = true
+                    closed
+                } else if (shouldBeTextEditing && !block.isEditingRaw) {
+                    rawEditStartSnapshots[block.id] = block.rawContent
+                    val opened = block.copy(isEditingRaw = true, updatedAt = now)
+                    dirtyBlockDeletes.remove(opened.id)
+                    dirtyBlockUpserts[opened.id] = opened
+                    listModified = true
+                    anyModified = true
+                    opened
+                } else {
+                    block
+                }
+            }
+            updatedMap[pageId] = if (listModified) nextList else list
+        }
+
+        if (anyModified) {
+            _uiState.update { state -> state.copy(blocksByPage = updatedMap) }
+            scheduleDebouncedSave()
         }
     }
 
@@ -2291,7 +2365,9 @@ class EditorViewModel @Inject constructor(
             editorRepository.renameNote(noteId, pendingTitle)
         }
 
-        val upserts = dirtyBlockUpserts.values.toList()
+        val upserts = dirtyBlockUpserts.values.map { block ->
+            if (block.isEditingRaw) block.copy(isEditingRaw = false) else block
+        }
         val deletes = dirtyBlockDeletes.toList()
         if (upserts.isNotEmpty() || deletes.isNotEmpty()) {
             dirtyBlockUpserts.clear()
@@ -2355,7 +2431,9 @@ class EditorViewModel @Inject constructor(
         }
 
         val toSave = dirtyPageIds.toList()
-        val upserts = dirtyBlockUpserts.values.toList()
+        val upserts = dirtyBlockUpserts.values.map { block ->
+            if (block.isEditingRaw) block.copy(isEditingRaw = false) else block
+        }
         val deletes = dirtyBlockDeletes.toList()
         val assetsToCheckOrphan = candidateOrphanAssets.toList()
         dirtyPageIds.clear()
