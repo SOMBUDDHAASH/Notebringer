@@ -8,7 +8,6 @@ import android.content.pm.PackageManager
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -111,7 +110,7 @@ fun EditorScreen(
     }
 
     val pickImageLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
+        contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
             viewModel.insertImagesFromUris(listOf(uri))
@@ -211,12 +210,18 @@ fun EditorScreen(
     }
 
     val readClipboardAndPreparePaste: () -> Unit = {
-        val cm = context.getSystemService(ClipboardManager::class.java)
-        val clip = cm?.primaryClip
-        val item = if (clip != null && clip.itemCount > 0) clip.getItemAt(0) else null
-        val plain = item?.coerceToText(context)?.toString()
-        val html = item?.htmlText
-        viewModel.preparePasteFromClipboard(plain, html)
+        runCatching {
+            val cm = context.getSystemService(ClipboardManager::class.java)
+            val clip = cm?.primaryClip
+            val item = if (clip != null && clip.itemCount > 0) clip.getItemAt(0) else null
+            val plain = item?.coerceToText(context)?.toString()?.take(100_000)
+            val html = item?.htmlText?.take(250_000)
+            viewModel.preparePasteFromClipboard(plain, html)
+        }.onFailure { err ->
+            viewModel.postStatusMessage(
+                "Unable to read clipboard: ${err.localizedMessage ?: "Unsupported content"}"
+            )
+        }
     }
 
     BackHandler(
@@ -278,9 +283,7 @@ fun EditorScreen(
 
     val triggerInsertImage: () -> Unit = {
         viewModel.markExternalActivityTransition()
-        pickImageLauncher.launch(
-            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-        )
+        pickImageLauncher.launch(arrayOf("image/*"))
     }
 
     val triggerScanToPage: () -> Unit = {
@@ -461,6 +464,7 @@ fun EditorScreen(
                         scrollToPageRequest = scrollToPageRequest,
                         onConsumeScrollRequest = viewModel::consumeScrollToPageRequest,
                         onVisiblePagesChanged = viewModel::updateVisiblePages,
+                        onViewportCenterChanged = viewModel::updateViewportCenter,
                         onStrokesFinished = viewModel::onDocumentStrokesFinished,
                         onStartEraseGesture = viewModel::startEraseGesture,
                         onEraseSegment = viewModel::onEraseSegment,

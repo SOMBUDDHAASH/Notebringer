@@ -3,6 +3,7 @@ package com.notebringer.app.data.media
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.graphics.Matrix
 import android.media.ExifInterface
 import android.net.Uri
@@ -28,8 +29,9 @@ data class ImportedImageResult(
 )
 
 /**
- * Decodes, downsamples (`<= 2048 px` longest edge for 4 GB RAM safety), applies EXIF orientation,
- * and atomically persists WebP image assets into `vault/notes/<noteId>/assets/<blockId>.webp`.
+ * Copies picked URIs once into a cache temp file, reads EXIF orientation cleanly, downsamples
+ * (`<= 2048 px` longest edge for 4 GB RAM safety), and atomically persists WebP image assets into
+ * `vault/notes/<noteId>/assets/<blockId>.webp`.
  */
 @Singleton
 class ImageImportManager @Inject constructor(
@@ -41,42 +43,68 @@ class ImageImportManager @Inject constructor(
         noteId: String,
         blockId: String,
         uri: Uri
-    ): ImportedImageResult? = withContext(Dispatchers.IO) {
-        val resolver = context.contentResolver
-        val exifOrientation = runCatching {
-            resolver.openInputStream(uri)?.use { stream ->
-                ExifInterface(stream).getAttributeInt(
-                    ExifInterface.TAG_ORIENTATION,
-                    ExifInterface.ORIENTATION_NORMAL
-                )
-            }
-        }.getOrNull() ?: ExifInterface.ORIENTATION_NORMAL
+    ): ImportedImageResult? = importImageUriResult(noteId, blockId, uri).getOrNull()
 
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        resolver.openInputStream(uri)?.use { stream ->
-            BitmapFactory.decodeStream(stream, null, bounds)
-        } ?: return@withContext null
+    suspend fun importImageUriResult(
+        noteId: String,
+        blockId: String,
+        uri: Uri
+    ): Result<ImportedImageResult> = withContext(Dispatchers.IO) {
+        val cacheDir = context.cacheDir.apply { if (!exists()) mkdirs() }
+        val tempFile = runCatching { File.createTempFile("img_import_", ".tmp", cacheDir) }
+            .getOrElse { return@withContext Result.failure(it) }
 
-        val rawW = bounds.outWidth
-        val rawH = bounds.outHeight
-        if (rawW <= 0 || rawH <= 0) return@withContext null
-
-        var inSampleSize = 1
-        while (max(rawW, rawH) / (inSampleSize * 2) >= MAX_IMAGE_EDGE_PX) {
-            inSampleSize *= 2
-        }
-
-        val decodeOpts = BitmapFactory.Options().apply {
-            this.inSampleSize = inSampleSize
-            inPreferredConfig = Bitmap.Config.ARGB_8888
-        }
-        val decoded = resolver.openInputStream(uri)?.use { stream ->
-            BitmapFactory.decodeStream(stream, null, decodeOpts)
-        } ?: return@withContext null
-
+        var decoded: Bitmap? = null
         var oriented: Bitmap? = null
         var scaled: Bitmap? = null
         try {
+            val resolver = context.contentResolver
+            resolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(tempFile).use { output ->
+                    input.copyTo(output, DEFAULT_BUFFER_SIZE)
+                    output.flush()
+                }
+            } ?: return@withContext Result.failure(
+                IllegalStateException("Unable to open image stream from provider.")
+            )
+
+            if (!tempFile.exists() || tempFile.length() <= 0L) {
+                return@withContext Result.failure(
+                    IllegalStateException("Selected image file is empty.")
+                )
+            }
+
+            val exifOrientation = runCatching {
+                ExifInterface(tempFile.absolutePath).getAttributeInt(
+                    ExifInterface.TAG_ORIENTATION,
+                    ExifInterface.ORIENTATION_NORMAL
+                )
+            }.getOrNull() ?: ExifInterface.ORIENTATION_NORMAL
+
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(tempFile.absolutePath, bounds)
+            val rawW = bounds.outWidth
+            val rawH = bounds.outHeight
+
+            val initialBitmap = if (rawW > 0 && rawH > 0) {
+                var inSampleSize = 1
+                while (max(rawW, rawH) / (inSampleSize * 2) >= MAX_IMAGE_EDGE_PX) {
+                    inSampleSize *= 2
+                }
+                val decodeOpts = BitmapFactory.Options().apply {
+                    this.inSampleSize = inSampleSize
+                    inPreferredConfig = Bitmap.Config.ARGB_8888
+                }
+                BitmapFactory.decodeFile(tempFile.absolutePath, decodeOpts)
+                    ?: decodeWithImageDecoderFallback(tempFile)
+            } else {
+                decodeWithImageDecoderFallback(tempFile)
+            }
+
+            decoded = initialBitmap ?: return@withContext Result.failure(
+                IllegalStateException("Unsupported or unreadable image format.")
+            )
+
             oriented = applyExifOrientation(decoded, exifOrientation)
             val maxDim = max(oriented.width, oriented.height)
             val finalBitmap = if (maxDim > MAX_IMAGE_EDGE_PX) {
@@ -93,22 +121,45 @@ class ImageImportManager @Inject constructor(
             val targetFile = vaultStorageManager.resolveVaultFile(relativePath)
             writeWebpAtomically(targetFile, finalBitmap)
 
-            ImportedImageResult(
-                relativePath = relativePath,
-                pixelWidth = finalBitmap.width,
-                pixelHeight = finalBitmap.height
+            Result.success(
+                ImportedImageResult(
+                    relativePath = relativePath,
+                    pixelWidth = finalBitmap.width,
+                    pixelHeight = finalBitmap.height
+                )
             )
-        } catch (_: Throwable) {
-            null
+        } catch (t: Throwable) {
+            Result.failure(t)
         } finally {
             scaled?.takeIf { !it.isRecycled }?.recycle()
             if (oriented != null && oriented !== decoded && !oriented.isRecycled) {
                 oriented.recycle()
             }
-            if (!decoded.isRecycled) {
+            if (decoded != null && !decoded.isRecycled) {
                 decoded.recycle()
             }
+            runCatching { tempFile.delete() }
         }
+    }
+
+    private fun decodeWithImageDecoderFallback(file: File): Bitmap? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return null
+        return runCatching {
+            val source = ImageDecoder.createSource(file)
+            ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                val w = info.size.width
+                val h = info.size.height
+                val longest = max(w, h)
+                if (longest > MAX_IMAGE_EDGE_PX && w > 0 && h > 0) {
+                    val scale = MAX_IMAGE_EDGE_PX.toFloat() / longest.toFloat()
+                    decoder.setTargetSize(
+                        (w * scale).roundToInt().coerceAtLeast(1),
+                        (h * scale).roundToInt().coerceAtLeast(1)
+                    )
+                }
+            }
+        }.getOrNull()
     }
 
     private fun applyExifOrientation(source: Bitmap, orientation: Int): Bitmap {
@@ -147,7 +198,7 @@ class ImageImportManager @Inject constructor(
         FileOutputStream(tmpFile).use { fos ->
             bitmap.compress(format, WEBP_QUALITY, fos)
             fos.flush()
-            fos.fd.sync()
+            runCatching { fos.fd.sync() }
         }
         try {
             Files.move(

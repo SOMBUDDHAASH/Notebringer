@@ -2,8 +2,8 @@ package com.notebringer.app.ui.editor.blocks
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.graphics.Bitmap
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -19,9 +19,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.Check
@@ -43,27 +41,33 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import coil.request.CachePolicy
+import coil.request.ImageRequest
+import coil.size.Size as CoilSize
+import coil.transform.Transformation
 import com.notebringer.app.data.local.entity.BlockPlacement
 import com.notebringer.app.data.local.entity.ContentBlockEntity
 import com.notebringer.app.data.local.entity.ContentBlockType
@@ -74,10 +78,22 @@ import com.notebringer.app.data.markdown.MarkdownMathParser
 import com.notebringer.app.data.markdown.SmartLinkIntentHelper
 import com.notebringer.app.data.media.ImageBlockMetadata
 import com.notebringer.app.data.media.ImageTransformRenderer
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.roundToInt
+
+private class ImageBlockCoilTransformation(
+    private val metadata: ImageBlockMetadata
+) : Transformation {
+    override val cacheKey: String = "nb_img_${metadata.encodeJson()}"
+
+    override suspend fun transform(input: Bitmap, size: CoilSize): Bitmap {
+        return ImageTransformRenderer.applyMetadataToBitmap(
+            source = input,
+            metadata = metadata,
+            recycleSourceIfChanged = false
+        )
+    }
+}
 
 /**
  * Renders a single `ContentBlockEntity` (AI Markdown/LaTeX or Text Box) inside a page's PDF-point
@@ -124,28 +140,21 @@ fun RichContentBlockOverlay(
     val imageMetadata = remember(block.metadataJson) {
         ImageBlockMetadata.decodeOrDefault(block.metadataJson)
     }
-    val imageBitmap by produceState<ImageBitmap?>(
-        initialValue = null,
-        block.id,
-        block.type,
-        block.assetRelativePath,
-        imageMetadata
-    ) {
-        value = if (block.type == ContentBlockType.IMAGE && !block.assetRelativePath.isNullOrBlank()) {
-            withContext(Dispatchers.IO) {
-                val file = File(File(context.filesDir, VaultStorageManager.VAULT_DIR_NAME), block.assetRelativePath)
-                if (file.isFile) {
-                    ImageTransformRenderer.decodeTransformedBitmap(
-                        filePath = file.absolutePath,
-                        metadata = imageMetadata,
-                        maxLongestEdgePx = 1280
-                    )?.asImageBitmap()
-                } else {
-                    null
-                }
-            }
+    val imageFile = remember(block.id, block.type, block.assetRelativePath) {
+        if (block.type == ContentBlockType.IMAGE && !block.assetRelativePath.isNullOrBlank()) {
+            File(File(context.filesDir, VaultStorageManager.VAULT_DIR_NAME), block.assetRelativePath)
         } else {
             null
+        }
+    }
+    val textFocusRequester = remember(block.id) { FocusRequester() }
+    val keyboardController = LocalSoftwareKeyboardController.current
+    LaunchedEffect(block.id, block.isEditingRaw) {
+        if (block.isEditingRaw && isInteractive) {
+            runCatching {
+                textFocusRequester.requestFocus()
+                keyboardController?.show()
+            }
         }
     }
 
@@ -213,7 +222,14 @@ fun RichContentBlockOverlay(
             color = cardBg,
             border = borderStroke,
             shape = MaterialTheme.shapes.small,
-            onClick = { if (isInteractive) onSelect() },
+            onClick = {
+                if (isInteractive) {
+                    onSelect()
+                    if (block.type == ContentBlockType.TEXT_BOX && !block.isEditingRaw) {
+                        onToggleEditRaw()
+                    }
+                }
+            },
             enabled = isInteractive
         ) {
             Box(modifier = Modifier.fillMaxWidth()) {
@@ -274,26 +290,67 @@ fun RichContentBlockOverlay(
                             )
                     ) {
                         if (block.type == ContentBlockType.IMAGE) {
-                            val bmp = imageBitmap
-                            if (bmp != null) {
-                                val targetH = with(density) { (dragHeightPt * scalePxPerPt).toDp() }
-                                Image(
-                                    bitmap = bmp,
-                                    contentDescription = "Inserted image",
-                                    contentScale = ContentScale.Fit,
+                            val targetH = with(density) { (dragHeightPt * scalePxPerPt).toDp() }
+                                .coerceAtLeast(48.dp)
+                            if (imageFile != null && imageFile.isFile) {
+                                var isImageLoading by remember(imageFile, imageMetadata) { mutableStateOf(true) }
+                                var isImageError by remember(imageFile, imageMetadata) { mutableStateOf(false) }
+                                val imageRequest = remember(imageFile, imageMetadata) {
+                                    ImageRequest.Builder(context)
+                                        .data(imageFile)
+                                        .transformations(ImageBlockCoilTransformation(imageMetadata))
+                                        .memoryCacheKey("${imageFile.absolutePath}:${imageFile.lastModified()}:${imageMetadata.encodeJson()}")
+                                        .diskCachePolicy(CachePolicy.DISABLED)
+                                        .crossfade(false)
+                                        .build()
+                                }
+                                Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .height(targetH.coerceAtLeast(32.dp))
-                                )
+                                        .height(targetH),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    AsyncImage(
+                                        model = imageRequest,
+                                        contentDescription = "Inserted image",
+                                        contentScale = ContentScale.Fit,
+                                        onLoading = {
+                                            isImageLoading = true
+                                            isImageError = false
+                                        },
+                                        onSuccess = {
+                                            isImageLoading = false
+                                            isImageError = false
+                                        },
+                                        onError = {
+                                            isImageLoading = false
+                                            isImageError = true
+                                        },
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                    if (isImageLoading) {
+                                        Text(
+                                            text = "Loading image…",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = textColor.copy(alpha = 0.6f)
+                                        )
+                                    } else if (isImageError) {
+                                        Text(
+                                            text = "Unable to display image",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.error
+                                        )
+                                    }
+                                }
                             } else {
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .height(with(density) { (dragHeightPt * scalePxPerPt).toDp() }.coerceAtLeast(48.dp)),
+                                        .height(targetH),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Text(
-                                        text = "Loading image…",
+                                        text = "Image missing",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = textColor.copy(alpha = 0.6f)
                                     )
@@ -307,35 +364,57 @@ fun RichContentBlockOverlay(
                                         draftRawText = updated
                                         onRawContentChange(updated)
                                     },
+                                    placeholder = {
+                                        Text(
+                                            text = if (block.type == ContentBlockType.TEXT_BOX) {
+                                                "Type text…"
+                                            } else {
+                                                "Edit Markdown / LaTeX…"
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = textColor.copy(alpha = 0.45f)
+                                        )
+                                    },
                                     textStyle = TextStyle(
-                                        fontFamily = FontFamily.Monospace,
-                                        fontSize = 12.5.sp,
+                                        fontFamily = if (block.type == ContentBlockType.TEXT_BOX) {
+                                            FontFamily.Default
+                                        } else {
+                                            FontFamily.Monospace
+                                        },
+                                        fontSize = if (block.type == ContentBlockType.TEXT_BOX) 14.5.sp else 12.5.sp,
                                         color = textColor
                                     ),
+                                    maxLines = 14,
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .heightIn(min = 96.dp, max = 300.dp)
-                                        .verticalScroll(rememberScrollState())
+                                        .focusRequester(textFocusRequester)
                                 )
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween
+                                    horizontalArrangement = if (block.type == ContentBlockType.TEXT_BOX) {
+                                        Arrangement.End
+                                    } else {
+                                        Arrangement.SpaceBetween
+                                    }
                                 ) {
-                                    TextButton(
-                                        onClick = {
-                                            val normalized = AiClipboardNormalizer.normalize(draftRawText).markdown
-                                            draftRawText = normalized
-                                            onRawContentChange(normalized)
-                                            onNormalizeRawLatex()
+                                    if (block.type != ContentBlockType.TEXT_BOX) {
+                                        TextButton(
+                                            onClick = {
+                                                val normalized = AiClipboardNormalizer.normalize(draftRawText).markdown
+                                                draftRawText = normalized
+                                                onRawContentChange(normalized)
+                                                onNormalizeRawLatex()
+                                            }
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.AutoFixHigh,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text("Normalize LaTeX")
                                         }
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Outlined.AutoFixHigh,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text("Normalize LaTeX")
                                     }
                                     TextButton(onClick = onToggleEditRaw) {
                                         Icon(
@@ -351,7 +430,7 @@ fun RichContentBlockOverlay(
                         } else if (block.type == ContentBlockType.TEXT_BOX) {
                             if (block.rawContent.isBlank()) {
                                 Text(
-                                    text = "Tap Edit to type text",
+                                    text = "Tap to type text",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = textColor.copy(alpha = 0.55f)
                                 )

@@ -6,7 +6,20 @@ import androidx.ink.strokes.Stroke
 import androidx.ink.strokes.StrokeInput
 import com.notebringer.app.data.local.entity.PageEntity
 import com.notebringer.app.data.local.entity.PageMode
+import com.notebringer.app.ui.editor.viewport.ViewportTransform
 import kotlin.math.abs
+
+data class PanScrollBounds(
+    val maxPanXPx: Float,
+    val maxScrollYPt: Float,
+    val topOuterPadPx: Float
+)
+
+data class PinchTransformResult(
+    val nextZoom: Float,
+    val nextPanXPx: Float,
+    val nextScrollYPt: Float
+)
 
 data class PageLayoutMetric(
     val page: PageEntity,
@@ -242,5 +255,105 @@ object InkCanvasGeometry {
             )
         }
         return Stroke(targetBrush, shifted)
+    }
+
+    /**
+     * Computes exact pan (`panXPx`) and vertical scroll (`scrollYPt`) clamp bounds at a given
+     * [scalePxPerPt] so pinch-zoom calculations evaluate limits synchronously at the target zoom.
+     */
+    fun computePanAndScrollBounds(
+        pages: List<PageEntity>,
+        pageMode: PageMode,
+        viewportWidthPx: Float,
+        viewportHeightPx: Float,
+        horizontalPaddingPx: Float,
+        pageGapPx: Float,
+        scalePxPerPt: Float
+    ): PanScrollBounds {
+        if (pages.isEmpty()) {
+            return PanScrollBounds(maxPanXPx = 0f, maxScrollYPt = 0f, topOuterPadPx = 0f)
+        }
+        val safeScale = scalePxPerPt.coerceAtLeast(1e-4f)
+        val referenceWidthPt = pages.maxOf { it.widthPt }.coerceAtLeast(1f)
+        val gapPx = if (pageMode == PageMode.PAGED) pageGapPx else 0f
+        val topOuterPadPx = if (pageMode == PageMode.PAGED) pageGapPx * 0.75f else 0f
+        val totalPagesHeightPt = pages.sumOf { it.heightPt.toDouble() }.toFloat()
+        val totalDocHeightPx = 2f * topOuterPadPx +
+            (pages.size - 1).coerceAtLeast(0) * gapPx +
+            totalPagesHeightPt * safeScale
+        val extraBottomPx = if (pageMode == PageMode.PAGED) viewportHeightPx * 0.25f else viewportHeightPx * 0.35f
+        val maxScrollYPt = ((totalDocHeightPx + extraBottomPx - viewportHeightPx).coerceAtLeast(0f)) / safeScale
+        val maxPanXPx = ((referenceWidthPt * safeScale - viewportWidthPx) * 0.5f + horizontalPaddingPx)
+            .coerceAtLeast(0f)
+        return PanScrollBounds(
+            maxPanXPx = maxPanXPx,
+            maxScrollYPt = maxScrollYPt,
+            topOuterPadPx = topOuterPadPx
+        )
+    }
+
+    /**
+     * Centroid-locked two-finger pinch-zoom & pan transform that holds the document point under
+     * [centroidPx] anchored to `centroidPx + panDeltaPx` while clamping to [computePanAndScrollBounds]
+     * at the new scale synchronously.
+     */
+    fun transformPinchViewport(
+        pages: List<PageEntity>,
+        pageMode: PageMode,
+        viewportWidthPx: Float,
+        viewportHeightPx: Float,
+        horizontalPaddingPx: Float,
+        pageGapPx: Float,
+        prevZoom: Float,
+        prevPanXPx: Float,
+        prevScrollYPt: Float,
+        zoomDelta: Float,
+        panDeltaPx: Offset,
+        centroidPx: Offset
+    ): PinchTransformResult {
+        if (pages.isEmpty()) {
+            return PinchTransformResult(prevZoom, prevPanXPx, prevScrollYPt)
+        }
+        val referenceWidthPt = pages.maxOf { it.widthPt }.coerceAtLeast(1f)
+        val fitScale = ((viewportWidthPx - 2f * horizontalPaddingPx).coerceAtLeast(1f)) / referenceWidthPt
+        val safeZoomDelta = if (zoomDelta.isFinite() && zoomDelta > 0f) zoomDelta else 1f
+        val nextZoom = (prevZoom * safeZoomDelta)
+            .coerceIn(ViewportTransform.MIN_ZOOM, ViewportTransform.MAX_ZOOM)
+        val zoomRatio = nextZoom / prevZoom.coerceAtLeast(1e-4f)
+        val prevScale = (fitScale * prevZoom).coerceAtLeast(1e-4f)
+        val nextScale = (fitScale * nextZoom).coerceAtLeast(1e-4f)
+
+        val nextBounds = computePanAndScrollBounds(
+            pages = pages,
+            pageMode = pageMode,
+            viewportWidthPx = viewportWidthPx,
+            viewportHeightPx = viewportHeightPx,
+            horizontalPaddingPx = horizontalPaddingPx,
+            pageGapPx = pageGapPx,
+            scalePxPerPt = nextScale
+        )
+        val topOuterPadPx = nextBounds.topOuterPadPx
+        val safePanDelta = if (panDeltaPx.x.isFinite() && panDeltaPx.y.isFinite()) panDeltaPx else Offset.Zero
+
+        val rawNextPanX: Float
+        val rawNextScrollYPt: Float
+        if (centroidPx != Offset.Unspecified && centroidPx.x.isFinite() && centroidPx.y.isFinite()) {
+            val centerOffset = centroidPx.x - (viewportWidthPx * 0.5f)
+            rawNextPanX = (prevPanXPx - centerOffset) * zoomRatio + centerOffset + safePanDelta.x
+
+            val prevDocOriginYPx = topOuterPadPx - prevScrollYPt * prevScale
+            val docYPtAtCentroid = (centroidPx.y - prevDocOriginYPx) / prevScale
+            val nextDocOriginYPx = (centroidPx.y + safePanDelta.y) - docYPtAtCentroid * nextScale
+            rawNextScrollYPt = (topOuterPadPx - nextDocOriginYPx) / nextScale
+        } else {
+            rawNextPanX = prevPanXPx + safePanDelta.x
+            rawNextScrollYPt = prevScrollYPt - safePanDelta.y / nextScale
+        }
+
+        return PinchTransformResult(
+            nextZoom = nextZoom,
+            nextPanXPx = rawNextPanX.coerceIn(-nextBounds.maxPanXPx, nextBounds.maxPanXPx),
+            nextScrollYPt = rawNextScrollYPt.coerceIn(0f, nextBounds.maxScrollYPt)
+        )
     }
 }

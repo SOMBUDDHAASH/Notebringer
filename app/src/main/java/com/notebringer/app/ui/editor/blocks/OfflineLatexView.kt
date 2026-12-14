@@ -30,8 +30,16 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
+
+private sealed interface LatexRenderState {
+    data object Loading : LatexRenderState
+    data class Ready(val entry: LatexBitmapEntry) : LatexRenderState
+    data object Failed : LatexRenderState
+}
 
 data class LatexMeasureKey(
     val latex: String,
@@ -137,8 +145,8 @@ fun OfflineLatexView(
     val renderer = remember(context) { SharedLatexBitmapRenderer.getOrCreate(context) }
     val cachedEntry = remember(bitmapKey) { renderer.getCached(bitmapKey) }
 
-    val entry by produceState<LatexBitmapEntry?>(
-        initialValue = cachedEntry,
+    val renderState by produceState<LatexRenderState>(
+        initialValue = if (cachedEntry != null) LatexRenderState.Ready(cachedEntry) else LatexRenderState.Loading,
         key1 = bitmapKey
     ) {
         val current = renderer.getCached(bitmapKey)
@@ -146,23 +154,27 @@ fun OfflineLatexView(
             val size = LatexMeasuredSize(current.widthDp, current.heightDp)
             LatexSizeCache.put(measureKey, size)
             onMeasured?.invoke(size)
-            value = current
+            value = LatexRenderState.Ready(current)
             return@produceState
         }
-        val rendered = renderer.renderEquation(
-            latex = latex,
-            isDisplay = isDisplay,
-            widthBucketPt = normalizedBucketPt.coerceAtLeast(48),
-            textColorArgb = textColorArgb,
-            fontSizePt = fontSizePx,
-            density = density
-        )
+        val rendered = runCatching {
+            renderer.renderEquation(
+                latex = latex,
+                isDisplay = isDisplay,
+                widthBucketPt = normalizedBucketPt.coerceAtLeast(48),
+                textColorArgb = textColorArgb,
+                fontSizePt = fontSizePx,
+                density = density
+            )
+        }.getOrNull()
         if (rendered != null) {
             val size = LatexMeasuredSize(rendered.widthDp, rendered.heightDp)
             LatexSizeCache.put(measureKey, size)
             onMeasured?.invoke(size)
+            value = LatexRenderState.Ready(rendered)
+        } else {
+            value = LatexRenderState.Failed
         }
-        value = rendered
     }
 
     val fallbackSize = remember(measureKey) {
@@ -172,71 +184,98 @@ fun OfflineLatexView(
         )
     }
 
-    val currentEntry = entry
-    if (currentEntry != null) {
-        if (isDisplay) {
-            Box(
-                modifier = modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                contentAlignment = Alignment.Center
-            ) {
+    when (val state = renderState) {
+        is LatexRenderState.Ready -> {
+            val currentEntry = state.entry
+            val safeWidthDp = currentEntry.widthDp.takeIf { it.isFinite() }?.coerceIn(14f, 2000f) ?: 24f
+            val safeHeightDp = currentEntry.heightDp.takeIf { it.isFinite() }?.coerceIn(18f, 1200f) ?: 22f
+            if (isDisplay) {
+                Box(
+                    modifier = modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Image(
+                        bitmap = currentEntry.imageBitmap,
+                        contentDescription = latex,
+                        contentScale = ContentScale.None,
+                        modifier = Modifier.size(
+                            width = safeWidthDp.dp,
+                            height = safeHeightDp.dp
+                        )
+                    )
+                }
+            } else {
                 Image(
                     bitmap = currentEntry.imageBitmap,
                     contentDescription = latex,
-                    contentScale = ContentScale.None,
-                    modifier = Modifier.size(
-                        width = currentEntry.widthDp.dp,
-                        height = currentEntry.heightDp.dp
+                    contentScale = ContentScale.FillBounds,
+                    modifier = modifier.size(
+                        width = safeWidthDp.dp,
+                        height = safeHeightDp.dp
                     )
                 )
             }
-        } else {
-            Image(
-                bitmap = currentEntry.imageBitmap,
-                contentDescription = latex,
-                contentScale = ContentScale.FillBounds,
-                modifier = modifier.size(
-                    width = currentEntry.widthDp.coerceAtLeast(14f).dp,
-                    height = currentEntry.heightDp.coerceAtLeast(18f).dp
-                )
+        }
+        LatexRenderState.Loading -> {
+            val pulseTransition = rememberInfiniteTransition(label = "katex_placeholder")
+            val alpha by pulseTransition.animateFloat(
+                initialValue = 0.08f,
+                targetValue = 0.18f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 700),
+                    repeatMode = RepeatMode.Reverse
+                ),
+                label = "katex_alpha"
             )
+            val safeW = fallbackSize.widthDp.takeIf { it.isFinite() }?.coerceIn(16f, 320f) ?: 28f
+            val safeH = fallbackSize.heightDp.takeIf { it.isFinite() }?.coerceIn(18f, 160f) ?: 22f
+            val placeholderModifier = if (isDisplay) {
+                modifier
+                    .fillMaxWidth()
+                    .height(safeH.coerceAtLeast(28f).dp)
+            } else {
+                modifier
+                    .width(safeW.dp)
+                    .height(safeH.dp)
+            }
+            Box(
+                modifier = placeholderModifier.background(
+                    color = Color(textColorArgb).copy(alpha = alpha),
+                    shape = MaterialTheme.shapes.extraSmall
+                ),
+                contentAlignment = Alignment.Center
+            ) {
+                if (isDisplay) {
+                    Text(
+                        text = latex,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                        color = Color(textColorArgb).copy(alpha = 0.5f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 8.dp)
+                    )
+                }
+            }
         }
-    } else {
-        // Subtle sized placeholder while the shared headless KaTeX renderer completes
-        val pulseTransition = rememberInfiniteTransition(label = "katex_placeholder")
-        val alpha by pulseTransition.animateFloat(
-            initialValue = 0.08f,
-            targetValue = 0.18f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 700),
-                repeatMode = RepeatMode.Reverse
-            ),
-            label = "katex_alpha"
-        )
-        val placeholderModifier = if (isDisplay) {
-            modifier
-                .fillMaxWidth()
-                .height(fallbackSize.heightDp.coerceAtLeast(28f).dp)
-        } else {
-            modifier
-                .width(fallbackSize.widthDp.coerceAtLeast(16f).dp)
-                .height(fallbackSize.heightDp.coerceAtLeast(18f).dp)
-        }
-        Box(
-            modifier = placeholderModifier.background(
-                color = Color(textColorArgb).copy(alpha = alpha),
-                shape = MaterialTheme.shapes.extraSmall
-            ),
-            contentAlignment = Alignment.Center
-        ) {
-            if (isDisplay) {
+        LatexRenderState.Failed -> {
+            // Safe styled monospace fallback when KaTeX WebView fails or times out
+            Surface(
+                color = Color(textColorArgb).copy(alpha = 0.08f),
+                shape = MaterialTheme.shapes.extraSmall,
+                modifier = if (isDisplay) modifier.fillMaxWidth() else modifier
+            ) {
                 Text(
                     text = latex,
-                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                    color = Color(textColorArgb).copy(alpha = 0.45f),
-                    maxLines = 1,
-                    modifier = Modifier.padding(horizontal = 8.dp)
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = if (isDisplay) 13.sp else 12.sp
+                    ),
+                    color = Color(textColorArgb),
+                    maxLines = if (isDisplay) 4 else 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = if (isDisplay) 6.dp else 2.dp)
                 )
             }
         }

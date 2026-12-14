@@ -155,13 +155,11 @@ object SmartLinkDetector {
         )
         val accepted = mutableListOf<DetectedSmartLink>()
         for (cand in sorted) {
-            if (accepted.any { cand.start < it.end && cand.end > it.start }) {
-                val conflictingIdx = accepted.indexOfFirst { cand.start < it.end && cand.end > it.start }
-                val existing = accepted[conflictingIdx]
-                if (priorityRank(cand.kind) < priorityRank(existing.kind)) {
-                    accepted[conflictingIdx] = cand
-                }
-            } else {
+            val conflicting = accepted.filter { cand.start < it.end && cand.end > it.start }
+            if (conflicting.isEmpty()) {
+                accepted += cand
+            } else if (conflicting.all { priorityRank(cand.kind) < priorityRank(it.kind) }) {
+                accepted.removeAll { cand.start < it.end && cand.end > it.start }
                 accepted += cand
             }
         }

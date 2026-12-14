@@ -94,4 +94,11 @@ class AiClipboardNormalizerTest {
         assertTrue(searchable.contains("Spec"))
         assertFalse(searchable.contains("\\overline"))
     }
+
+    @Test
+    fun `caps oversized clipboard input safely without crashing`() {
+        val huge = "x".repeat(150_000)
+        val result = AiClipboardNormalizer.normalize(huge)
+        assertTrue(result.markdown.length <= AiClipboardNormalizer.MAX_INPUT_CHARS)
+    }
 }

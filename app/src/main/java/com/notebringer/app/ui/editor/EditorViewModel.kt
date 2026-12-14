@@ -131,6 +131,9 @@ class EditorViewModel @Inject constructor(
     private var titleInitialized = false
     private var systemInDarkThemeSnapshot = false
 
+    @Volatile
+    private var latestViewportCenter: Pair<String, Offset>? = null
+
     // Accumulates an entire eraser drag gesture per page into a single Undo command
     private var activeEraseGestureOriginalStrokes: MutableMap<String, List<PersistedStroke>> = mutableMapOf()
     private var activeEraseGestureActive = false
@@ -633,14 +636,34 @@ class EditorViewModel @Inject constructor(
         _uiState.update { it.copy(pendingPasteResult = null) }
     }
 
+    fun updateViewportCenter(pageId: String, pageCenterPt: Offset) {
+        latestViewportCenter = pageId to pageCenterPt
+    }
+
     fun insertPastedAiContent(placement: BlockPlacement) {
         val state = _uiState.value
         val payload = state.pendingPasteResult ?: return
-        val targetPage = state.activePage ?: state.pages.firstOrNull() ?: return
+        val viewportCenter = latestViewportCenter
+        val targetPage = viewportCenter?.first?.let { pid ->
+            state.pages.firstOrNull { it.id == pid }
+        } ?: state.activePage ?: state.pages.firstOrNull() ?: return
         val existingBlocks = state.blocksByPage[targetPage.id].orEmpty()
         val nextZ = (existingBlocks.maxOfOrNull { it.zIndex } ?: -1) + 1
         val floatingWidth = (targetPage.widthPt * 0.72f).coerceIn(200f, targetPage.widthPt - 48f)
         val floatingOffsetIndex = existingBlocks.count { it.placement == BlockPlacement.FLOATING } % 4
+
+        val centeredX = if (viewportCenter != null && viewportCenter.first == targetPage.id) {
+            (viewportCenter.second.x - floatingWidth * 0.5f + floatingOffsetIndex * 10f)
+                .coerceIn(16f, (targetPage.widthPt - floatingWidth - 16f).coerceAtLeast(16f))
+        } else {
+            28f + floatingOffsetIndex * 18f
+        }
+        val centeredY = if (viewportCenter != null && viewportCenter.first == targetPage.id) {
+            (viewportCenter.second.y - 80f + floatingOffsetIndex * 12f)
+                .coerceIn(20f, (targetPage.heightPt - 180f).coerceAtLeast(20f))
+        } else {
+            64f + floatingOffsetIndex * 24f
+        }
 
         val now = System.currentTimeMillis()
         val block = ContentBlockEntity(
@@ -649,8 +672,8 @@ class EditorViewModel @Inject constructor(
             noteId = noteId,
             type = ContentBlockType.AI_MARKDOWN,
             placement = placement,
-            xPt = if (placement == BlockPlacement.FLOATING) 28f + floatingOffsetIndex * 18f else 24f,
-            yPt = if (placement == BlockPlacement.FLOATING) 64f + floatingOffsetIndex * 24f else 24f,
+            xPt = if (placement == BlockPlacement.FLOATING) centeredX else 24f,
+            yPt = if (placement == BlockPlacement.FLOATING) centeredY else 24f,
             widthPt = if (placement == BlockPlacement.FLOATING) floatingWidth else (targetPage.widthPt - 48f),
             heightPt = 160f,
             zIndex = nextZ,
@@ -667,10 +690,23 @@ class EditorViewModel @Inject constructor(
 
     fun addTextBoxOnActivePage() {
         val state = _uiState.value
-        val targetPage = state.activePage ?: state.pages.firstOrNull() ?: return
+        val viewportCenter = latestViewportCenter
+        val targetPage = viewportCenter?.first?.let { pid ->
+            state.pages.firstOrNull { it.id == pid }
+        } ?: state.activePage ?: state.pages.firstOrNull() ?: return
         val existingBlocks = state.blocksByPage[targetPage.id].orEmpty()
         val nextZ = (existingBlocks.maxOfOrNull { it.zIndex } ?: -1) + 1
-        val offsetIdx = existingBlocks.count { it.placement == BlockPlacement.FLOATING } % 4
+        val widthPt = (targetPage.widthPt * 0.56f).coerceIn(160f, 340f)
+        val heightPt = 96f
+        val centerPt = if (viewportCenter != null && viewportCenter.first == targetPage.id) {
+            viewportCenter.second
+        } else {
+            Offset(targetPage.widthPt * 0.5f, targetPage.heightPt * 0.42f)
+        }
+        val boxX = (centerPt.x - widthPt * 0.5f)
+            .coerceIn(12f, (targetPage.widthPt - widthPt - 12f).coerceAtLeast(12f))
+        val boxY = (centerPt.y - heightPt * 0.5f)
+            .coerceIn(16f, (targetPage.heightPt - heightPt - 16f).coerceAtLeast(16f))
         val now = System.currentTimeMillis()
 
         val textBox = ContentBlockEntity(
@@ -679,10 +715,10 @@ class EditorViewModel @Inject constructor(
             noteId = noteId,
             type = ContentBlockType.TEXT_BOX,
             placement = BlockPlacement.FLOATING,
-            xPt = 36f + offsetIdx * 18f,
-            yPt = 84f + offsetIdx * 24f,
-            widthPt = (targetPage.widthPt * 0.56f).coerceIn(160f, 340f),
-            heightPt = 96f,
+            xPt = boxX,
+            yPt = boxY,
+            widthPt = widthPt,
+            heightPt = heightPt,
             zIndex = nextZ,
             rawContent = "",
             isEditingRaw = true,
@@ -706,6 +742,9 @@ class EditorViewModel @Inject constructor(
             state.copy(
                 blocksByPage = state.blocksByPage + (block.pageId to updated),
                 selectedBlockId = block.id,
+                lassoPageId = null,
+                selectedStrokeIds = emptySet(),
+                selectionBoundsPt = null,
                 activeToolMode = if (enterInteractMode) ActiveToolMode.INTERACT else state.activeToolMode
             )
         }
@@ -943,6 +982,7 @@ class EditorViewModel @Inject constructor(
             val startPage = state.activePage ?: state.pages.firstOrNull() ?: return@launch
             var targetPage: PageEntity = startPage
             var insertedCount = 0
+            var lastErrorMessage: String? = null
 
             for ((index, uri) in uris.withIndex()) {
                 if (index > 0) {
@@ -957,7 +997,11 @@ class EditorViewModel @Inject constructor(
                 }
 
                 val blockId = newVaultId()
-                val imported = imageImportManager.importImageUri(noteId, blockId, uri) ?: continue
+                val importResult = imageImportManager.importImageUriResult(noteId, blockId, uri)
+                val imported = importResult.getOrElse { err ->
+                    lastErrorMessage = err.localizedMessage ?: err.javaClass.simpleName
+                    null
+                } ?: continue
                 imageRawDimensions[blockId] = imported.pixelWidth to imported.pixelHeight
 
                 val existingBlocks = _uiState.value.blocksByPage[targetPage.id].orEmpty()
@@ -975,8 +1019,19 @@ class EditorViewModel @Inject constructor(
                     hPt = maxBoxH
                     wPt = (maxBoxH * aspect).coerceIn(120f, targetPage.widthPt - 48f)
                 }
-                val xPt = ((targetPage.widthPt - wPt) * 0.5f).coerceAtLeast(16f)
-                val yPt = ((targetPage.heightPt - hPt) * 0.35f).coerceAtLeast(24f)
+                val viewportCenter = latestViewportCenter
+                val xPt = if (viewportCenter != null && viewportCenter.first == targetPage.id) {
+                    (viewportCenter.second.x - wPt * 0.5f)
+                        .coerceIn(12f, (targetPage.widthPt - wPt - 12f).coerceAtLeast(12f))
+                } else {
+                    ((targetPage.widthPt - wPt) * 0.5f).coerceAtLeast(16f)
+                }
+                val yPt = if (viewportCenter != null && viewportCenter.first == targetPage.id) {
+                    (viewportCenter.second.y - hPt * 0.5f)
+                        .coerceIn(16f, (targetPage.heightPt - hPt - 16f).coerceAtLeast(16f))
+                } else {
+                    ((targetPage.heightPt - hPt) * 0.35f).coerceAtLeast(24f)
+                }
                 val now = System.currentTimeMillis()
 
                 val block = ContentBlockEntity(
@@ -1002,7 +1057,8 @@ class EditorViewModel @Inject constructor(
             }
 
             if (insertedCount == 0) {
-                postStatusMessage("Unable to import selected image")
+                val detail = lastErrorMessage?.let { ": $it" }.orEmpty()
+                postStatusMessage("Unable to import selected image$detail")
             } else if (uris.size > 1) {
                 _scrollToPageRequest.value = (_uiState.value.pages.size - 1).coerceAtLeast(0)
             }

@@ -11,6 +11,7 @@ import android.util.LruCache
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
@@ -75,6 +76,9 @@ class SharedLatexBitmapRenderer private constructor(
     private var visualRequestSeq: Long = 1L
     private var idleDestroyJob: Job? = null
 
+    @Volatile
+    private var webViewCooldownUntilMs: Long = 0L
+
     fun getCached(key: LatexBitmapKey): LatexBitmapEntry? = cache.get(key)
 
     suspend fun renderEquation(
@@ -86,31 +90,37 @@ class SharedLatexBitmapRenderer private constructor(
         density: Float
     ): LatexBitmapEntry? {
         if (latex.isBlank() || !KatexAssetAvailability.isAvailable(appContext)) return null
-        val densityBucket = (density * 100f).roundToInt().coerceIn(100, 400)
+        if (System.currentTimeMillis() < webViewCooldownUntilMs) return null
+        val safeFontPt = fontSizePt.takeIf { it.isFinite() }?.coerceIn(8f, 64f) ?: 15f
+        val safeDensity = density.takeIf { it.isFinite() }?.coerceIn(1f, 4f) ?: 2f
+        val densityBucket = (safeDensity * 100f).roundToInt().coerceIn(100, 400)
         val key = LatexBitmapKey(
             latex = latex,
             isDisplay = isDisplay,
             widthBucketPt = widthBucketPt.coerceAtLeast(48),
             textColorArgb = textColorArgb,
-            fontSizeTenthsPt = (fontSizePt * 10f).roundToInt(),
+            fontSizeTenthsPt = (safeFontPt * 10f).roundToInt(),
             densityBucket = densityBucket
         )
         cache.get(key)?.let { return it }
 
         return renderMutex.withLock {
             cache.get(key)?.let { return@withLock it }
+            if (System.currentTimeMillis() < webViewCooldownUntilMs) return@withLock null
             idleDestroyJob?.cancel()
 
-            val rendered = withContext(Dispatchers.Main) {
-                renderOnMain(
-                    latex = latex,
-                    isDisplay = isDisplay,
-                    containerWidthPt = widthBucketPt.coerceAtLeast(48).toFloat(),
-                    textColorArgb = textColorArgb,
-                    fontSizePt = fontSizePt,
-                    density = density.coerceIn(1f, 4f)
-                )
-            }
+            val rendered = runCatching {
+                withContext(Dispatchers.Main.immediate) {
+                    renderOnMain(
+                        latex = latex,
+                        isDisplay = isDisplay,
+                        containerWidthPt = widthBucketPt.coerceAtLeast(48).toFloat(),
+                        textColorArgb = textColorArgb,
+                        fontSizePt = safeFontPt,
+                        density = safeDensity
+                    )
+                }
+            }.getOrNull()
             if (rendered != null) {
                 cache.put(key, rendered)
             }
@@ -137,17 +147,7 @@ class SharedLatexBitmapRenderer private constructor(
         idleDestroyJob = null
         val destroyTask = {
             if (!renderMutex.isLocked) {
-                activeRenderDeferred?.cancel()
-                activeRenderDeferred = null
-                templateReadyDeferred?.cancel()
-                templateReadyDeferred = null
-                webView?.apply {
-                    stopLoading()
-                    removeJavascriptInterface("NotebringerKatex")
-                    clearHistory()
-                    destroy()
-                }
-                webView = null
+                destroyWebViewUnsafe()
             }
         }
         if (Looper.myLooper() == Looper.getMainLooper()) {
@@ -155,6 +155,22 @@ class SharedLatexBitmapRenderer private constructor(
         } else {
             mainHandler.post(destroyTask)
         }
+    }
+
+    private fun destroyWebViewUnsafe() {
+        runCatching {
+            activeRenderDeferred?.cancel()
+            activeRenderDeferred = null
+            templateReadyDeferred?.cancel()
+            templateReadyDeferred = null
+            webView?.apply {
+                stopLoading()
+                removeJavascriptInterface("NotebringerKatex")
+                clearHistory()
+                destroy()
+            }
+        }
+        webView = null
     }
 
     private fun scheduleIdleWebViewTeardown() {
@@ -177,7 +193,10 @@ class SharedLatexBitmapRenderer private constructor(
         val dpr = measuredDpr.coerceAtLeast(1f)
         val containerPhysW = (containerWidthPt * density).roundToInt().coerceIn(48, MAX_EDGE_PX)
         val initialPhysH = (fontSizePt * density * 4f).roundToInt().coerceIn(48, 512)
-        measureAndLayout(wv, containerPhysW, initialPhysH)
+        if (runCatching { measureAndLayout(wv, containerPhysW, initialPhysH) }.isFailure) {
+            destroyWebViewUnsafe()
+            return null
+        }
 
         val fontSizeCssPx = (fontSizePt * density) / dpr
         val colorCss = KatexWebViewSecurity.toRgbaCss(textColorArgb)
@@ -185,14 +204,18 @@ class SharedLatexBitmapRenderer private constructor(
 
         val sizeDeferred = CompletableDeferred<Pair<Float, Float>>()
         activeRenderDeferred = sizeDeferred
-        wv.evaluateJavascript(jsCall, null)
+        if (runCatching { wv.evaluateJavascript(jsCall, null) }.isFailure) {
+            if (activeRenderDeferred === sizeDeferred) activeRenderDeferred = null
+            destroyWebViewUnsafe()
+            return null
+        }
 
         val cssSize = withTimeoutOrNull(RENDER_TIMEOUT_MS) { sizeDeferred.await() }
         if (activeRenderDeferred === sizeDeferred) {
             activeRenderDeferred = null
         }
-        if (cssSize == null) {
-            Log.w(TAG, "Shared KaTeX snapshot timed out for inline/display equation.")
+        if (cssSize == null || !cssSize.first.isFinite() || !cssSize.second.isFinite()) {
+            Log.w(TAG, "Shared KaTeX snapshot timed out or invalid metrics for equation.")
             return null
         }
 
@@ -208,10 +231,10 @@ class SharedLatexBitmapRenderer private constructor(
         val bmpW = (targetW * downscale).roundToInt().coerceIn(1, MAX_EDGE_PX)
         val bmpH = (rawH * downscale).roundToInt().coerceIn(1, MAX_EDGE_PX)
 
-        measureAndLayout(wv, targetW, rawH)
-        awaitVisualCommitBestEffort(wv)
-
         return runCatching {
+            measureAndLayout(wv, targetW, rawH)
+            awaitVisualCommitBestEffort(wv)
+
             val bitmap = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
             bitmap.eraseColor(Color.TRANSPARENT)
             val canvas = Canvas(bitmap)
@@ -219,14 +242,16 @@ class SharedLatexBitmapRenderer private constructor(
                 canvas.scale(downscale, downscale)
             }
             wv.draw(canvas)
-            val widthDp = (bmpW / density).coerceAtLeast(14f)
-            val heightDp = (bmpH / density).coerceAtLeast(18f)
+            val widthDp = (bmpW / density).takeIf { it.isFinite() }?.coerceAtLeast(14f) ?: 24f
+            val heightDp = (bmpH / density).takeIf { it.isFinite() }?.coerceAtLeast(18f) ?: 22f
             LatexBitmapEntry(
                 imageBitmap = bitmap.asImageBitmap(),
                 byteCount = bitmap.byteCount,
                 widthDp = (widthDp * 10f).roundToInt() / 10f,
                 heightDp = (heightDp * 10f).roundToInt() / 10f
             )
+        }.onFailure {
+            Log.w(TAG, "KaTeX bitmap capture failed", it)
         }.getOrNull()
     }
 
@@ -235,7 +260,8 @@ class SharedLatexBitmapRenderer private constructor(
         val ready = templateReadyDeferred
         if (existing != null && ready != null) {
             val loaded = withTimeoutOrNull(TEMPLATE_TIMEOUT_MS) { ready.await() } ?: false
-            return if (loaded) existing else null
+            if (loaded) return existing
+            destroyWebViewUnsafe()
         }
 
         val createdDeferred = CompletableDeferred<Boolean>()
@@ -271,38 +297,64 @@ class SharedLatexBitmapRenderer private constructor(
                             createdDeferred.complete(false)
                             return
                         }
-                        view.evaluateJavascript("(window.devicePixelRatio || 1).toString()") { res ->
-                            val dprVal = res?.trim('"')?.toFloatOrNull()
-                            measuredDpr = (dprVal ?: view.resources.displayMetrics.density).coerceIn(1f, 4f)
-                            createdDeferred.complete(true)
+                        runCatching {
+                            view.evaluateJavascript("(window.devicePixelRatio || 1).toString()") { res ->
+                                val dprVal = res?.trim('"')?.toFloatOrNull()
+                                measuredDpr = (dprVal ?: view.resources.displayMetrics.density).coerceIn(1f, 4f)
+                                createdDeferred.complete(true)
+                            }
+                        }.onFailure {
+                            createdDeferred.complete(false)
                         }
+                    }
+
+                    override fun onRenderProcessGone(
+                        view: WebView?,
+                        detail: RenderProcessGoneDetail?
+                    ): Boolean {
+                        Log.w(TAG, "WebView render process gone; falling back safely.")
+                        createdDeferred.complete(false)
+                        activeRenderDeferred?.cancel()
+                        activeRenderDeferred = null
+                        destroyWebViewUnsafe()
+                        return true
                     }
                 }
                 onResume()
                 measureAndLayout(this, 512, 256)
                 loadUrl(KatexWebViewSecurity.TEMPLATE_URL)
             }
-        }.onFailure {
+        }.onFailure { err ->
+            Log.w(TAG, "WebView unavailable for KaTeX rendering; using text fallback.", err)
+            webViewCooldownUntilMs = System.currentTimeMillis() + 30_000L
             createdDeferred.complete(false)
         }.getOrNull() ?: return null
 
         webView = created
         val loaded = withTimeoutOrNull(TEMPLATE_TIMEOUT_MS) { createdDeferred.await() } ?: false
-        return if (loaded) created else null
+        if (!loaded) {
+            destroyWebViewUnsafe()
+            return null
+        }
+        return created
     }
 
     private suspend fun awaitVisualCommitBestEffort(wv: WebView) {
         val deferred = CompletableDeferred<Unit>()
         val reqId = visualRequestSeq++
-        wv.postVisualStateCallback(
-            reqId,
-            object : WebView.VisualStateCallback() {
-                override fun onComplete(requestId: Long) {
-                    if (requestId == reqId) deferred.complete(Unit)
+        runCatching {
+            wv.postVisualStateCallback(
+                reqId,
+                object : WebView.VisualStateCallback() {
+                    override fun onComplete(requestId: Long) {
+                        if (requestId == reqId) deferred.complete(Unit)
+                    }
                 }
-            }
-        )
-        wv.invalidate()
+            )
+            wv.invalidate()
+        }.onFailure {
+            deferred.complete(Unit)
+        }
         withTimeoutOrNull(300L) { deferred.await() }
     }
 

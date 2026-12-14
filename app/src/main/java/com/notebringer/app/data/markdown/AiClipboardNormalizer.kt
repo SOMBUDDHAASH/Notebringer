@@ -16,6 +16,9 @@ data class NormalizedClipboardResult(
 
 object AiClipboardNormalizer {
 
+    const val MAX_INPUT_CHARS = 100_000
+    private const val MAX_HTML_CHARS = 250_000
+
     private val invisibleUnicodeRegex = Regex("[\u200B\u200C\u200D\uFEFF\u2060]")
 
     fun normalize(
@@ -23,17 +26,26 @@ object AiClipboardNormalizer {
         htmlText: String? = null
     ): NormalizedClipboardResult {
         val sourceApp = detectSourceApp(htmlText, plainText)
-        val rawPlain = plainText.orEmpty()
-        val rawHtml = htmlText.orEmpty()
+        val rawPlain = plainText.orEmpty().let {
+            if (it.length > MAX_INPUT_CHARS) it.substring(0, MAX_INPUT_CHARS) else it
+        }
+        val rawHtml = htmlText.orEmpty().let {
+            if (it.length > MAX_HTML_CHARS) it.substring(0, MAX_HTML_CHARS) else it
+        }
 
         val chosenRaw = if (shouldPreferHtmlConversion(rawPlain, rawHtml)) {
-            convertHtmlToMarkdown(rawHtml)
+            runCatching { convertHtmlToMarkdown(rawHtml) }
+                .getOrElse { rawPlain }
+                .ifBlank { rawPlain }
         } else {
             rawPlain
+        }.let {
+            if (it.length > MAX_INPUT_CHARS) it.substring(0, MAX_INPUT_CHARS) else it
         }
 
         val cleaned = cleanWhitespaceAndArtifacts(chosenRaw)
-        val normalized = normalizeMathDelimitersOutsideCode(cleaned)
+        val normalized = runCatching { normalizeMathDelimitersOutsideCode(cleaned) }
+            .getOrElse { cleaned }
 
         val blocks = MarkdownMathParser.parse(normalized)
         val displayCount = countDisplayMath(blocks)

@@ -46,4 +46,13 @@ class CodeSyntaxHighlighterTest {
         assertTrue(tokens.any { it.kind == SyntaxTokenKind.NUMBER && code.substring(it.start, it.end) == "0x10" })
         assertEquals("KOTLIN", CodeSyntaxHighlighter.normalizeBadgeLabel("kt"))
     }
+
+    @Test
+    fun `trailing backslash in unclosed string literal stays strictly within bounds`() {
+        val malformed = "val s = \"unclosed\\"
+        val tokens = CodeSyntaxHighlighter.tokenize(malformed, "kotlin")
+        assertTrue(tokens.all { it.start >= 0 && it.end <= malformed.length && it.start <= it.end })
+        val highlighted = CodeSyntaxHighlighter.highlight(malformed, "kotlin", isDarkPaper = true)
+        assertEquals(malformed, highlighted.text)
+    }
 }

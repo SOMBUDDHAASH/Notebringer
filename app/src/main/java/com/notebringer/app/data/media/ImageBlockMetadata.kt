@@ -101,13 +101,26 @@ object ImageTransformRenderer {
             inPreferredConfig = Bitmap.Config.ARGB_8888
         }
         val decoded = BitmapFactory.decodeFile(filePath, decodeOpts) ?: return null
+        return applyMetadataToBitmap(decoded, norm, recycleSourceIfChanged = true)
+    }
 
+    /**
+     * Applies non-destructive quarter-turn rotation and normalized crop bounds to [source].
+     */
+    fun applyMetadataToBitmap(
+        source: Bitmap,
+        metadata: ImageBlockMetadata,
+        recycleSourceIfChanged: Boolean
+    ): Bitmap {
+        val norm = metadata.normalized()
         val rotated: Bitmap = if (norm.quarterTurns == 0) {
-            decoded
+            source
         } else {
             val matrix = Matrix().apply { postRotate(norm.quarterTurns * 90f) }
-            val rot = Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true)
-            if (rot !== decoded) decoded.recycle()
+            val rot = Bitmap.createBitmap(source, 0, 0, source.width, source.height, matrix, true)
+            if (recycleSourceIfChanged && rot !== source && !source.isRecycled) {
+                source.recycle()
+            }
             rot
         }
 
@@ -118,8 +131,8 @@ object ImageTransformRenderer {
 
         if (!hasCrop) return rotated
 
-        val srcLeft = (norm.cropLeft * rotated.width).roundToInt().coerceIn(0, rotated.width - 1)
-        val srcTop = (norm.cropTop * rotated.height).roundToInt().coerceIn(0, rotated.height - 1)
+        val srcLeft = (norm.cropLeft * rotated.width).roundToInt().coerceIn(0, (rotated.width - 1).coerceAtLeast(0))
+        val srcTop = (norm.cropTop * rotated.height).roundToInt().coerceIn(0, (rotated.height - 1).coerceAtLeast(0))
         val srcRight = (norm.cropRight * rotated.width).roundToInt().coerceIn(srcLeft + 1, rotated.width)
         val srcBottom = (norm.cropBottom * rotated.height).roundToInt().coerceIn(srcTop + 1, rotated.height)
 
@@ -130,7 +143,8 @@ object ImageTransformRenderer {
             (srcRight - srcLeft).coerceAtLeast(1),
             (srcBottom - srcTop).coerceAtLeast(1)
         )
-        if (cropped !== rotated) {
+        val shouldRecycleRotated = (rotated !== source || recycleSourceIfChanged)
+        if (shouldRecycleRotated && cropped !== rotated && !rotated.isRecycled) {
             rotated.recycle()
         }
         return cropped

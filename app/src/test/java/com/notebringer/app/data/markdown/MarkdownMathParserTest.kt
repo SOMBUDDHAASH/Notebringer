@@ -97,4 +97,19 @@ class MarkdownMathParserTest {
         assertEquals("https://developer.android.com", links[0].url)
         assertEquals("https://kotlinlang.org", links[1].url)
     }
+
+    @Test
+    fun `handles malformed markdown unclosed fences unclosed dollars deep nesting and huge inputs safely`() {
+        val sb = StringBuilder()
+        sb.append("Cost is ${'$'}50 and formula ${'$'}\\overline{x_1} + x_2${'$'} remains math.\n\n")
+        repeat(45) { sb.append("> ") }
+        sb.append("Deep quote\n\n")
+        sb.append("```python\nunclosed = 'hello\n")
+        sb.append("a".repeat(120_000))
+
+        val blocks = MarkdownMathParser.parse(sb.toString())
+        assertTrue(blocks.isNotEmpty())
+        val firstPara = blocks.first() as MarkdownBlock.Paragraph
+        assertTrue(firstPara.inlines.any { it is MarkdownInline.InlineMath && it.latex.contains("x_1") })
+    }
 }

@@ -104,4 +104,61 @@ class InkCanvasGeometryTest {
             }
         }
     }
+
+    @Test
+    fun `transformPinchViewport keeps pinch centroid anchored even when zooming from 1x landscape single page`() {
+        val singlePage = listOf(
+            PageEntity(id = "p0", noteId = "n1", pageIndex = 0, widthPt = 792f, heightPt = 612f)
+        )
+        val viewportW = 1280f
+        val viewportH = 900f
+        val hPad = 24f
+        val gap = 36f
+        val centroid = Offset(920f, 680f)
+
+        val beforeLayout = InkCanvasGeometry.computeLayout(
+            pages = singlePage,
+            pageMode = PageMode.PAGED,
+            viewportWidthPx = viewportW,
+            horizontalPaddingPx = hPad,
+            pageGapPx = gap,
+            userZoom = 1.0f,
+            panXPx = 0f,
+            scrollYPx = 0f
+        )
+        val beforeDocPt = InkCanvasGeometry.overlayPxToDocumentPt(centroid, beforeLayout)
+
+        val pinch = InkCanvasGeometry.transformPinchViewport(
+            pages = singlePage,
+            pageMode = PageMode.PAGED,
+            viewportWidthPx = viewportW,
+            viewportHeightPx = viewportH,
+            horizontalPaddingPx = hPad,
+            pageGapPx = gap,
+            prevZoom = 1.0f,
+            prevPanXPx = 0f,
+            prevScrollYPt = 0f,
+            zoomDelta = 2.0f,
+            panDeltaPx = Offset.Zero,
+            centroidPx = centroid
+        )
+
+        val fitScale = ((viewportW - 2f * hPad) / singlePage.first().widthPt)
+        val afterScale = fitScale * pinch.nextZoom
+        val afterLayout = InkCanvasGeometry.computeLayout(
+            pages = singlePage,
+            pageMode = PageMode.PAGED,
+            viewportWidthPx = viewportW,
+            horizontalPaddingPx = hPad,
+            pageGapPx = gap,
+            userZoom = pinch.nextZoom,
+            panXPx = pinch.nextPanXPx,
+            scrollYPx = pinch.nextScrollYPt * afterScale
+        )
+        val afterOverlayPx = InkCanvasGeometry.documentPtToOverlayPx(beforeDocPt, afterLayout)
+
+        assertEquals(2.0f, pinch.nextZoom, 1e-3f)
+        assertEquals(centroid.x, afterOverlayPx.x, 0.1f)
+        assertEquals(centroid.y, afterOverlayPx.y, 0.1f)
+    }
 }

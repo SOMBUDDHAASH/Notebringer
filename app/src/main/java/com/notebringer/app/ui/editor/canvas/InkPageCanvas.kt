@@ -124,6 +124,7 @@ fun InkPageCanvas(
     scrollToPageRequest: Int?,
     onConsumeScrollRequest: () -> Unit,
     onVisiblePagesChanged: (firstVisibleIndex: Int, lastVisibleIndex: Int) -> Unit,
+    onViewportCenterChanged: (pageId: String, pageCenterPt: Offset) -> Unit = { _, _ -> },
     onStrokesFinished: (List<Stroke>, DocumentLayoutSnapshot) -> Unit,
     onStartEraseGesture: () -> Unit,
     onEraseSegment: (pageId: String, startPagePt: Offset, endPagePt: Offset) -> Unit,
@@ -247,16 +248,45 @@ fun InkPageCanvas(
         }
 
         val maxScrollYPt = remember(layout, viewportHeightPx) {
-            val extraBottomPx = if (pageMode == PageMode.PAGED) viewportHeightPx * 0.25f else viewportHeightPx * 0.35f
-            ((layout.totalDocHeightPx + extraBottomPx - viewportHeightPx).coerceAtLeast(0f)) /
-                layout.effectiveScalePxPerPt.coerceAtLeast(1e-4f)
+            InkCanvasGeometry.computePanAndScrollBounds(
+                pages = pages,
+                pageMode = pageMode,
+                viewportWidthPx = viewportWidthPx,
+                viewportHeightPx = viewportHeightPx,
+                horizontalPaddingPx = horizontalPaddingPx,
+                pageGapPx = pageGapPx,
+                scalePxPerPt = layout.effectiveScalePxPerPt
+            ).maxScrollYPt
         }
 
-        LaunchedEffect(layout.maxPageWidthPx, viewportWidthPx, maxScrollYPt) {
-            val maxPanX = ((layout.maxPageWidthPx - viewportWidthPx) * 0.5f + horizontalPaddingPx)
-                .coerceAtLeast(0f)
-            panXPx = if (userZoom <= 1.02f) 0f else panXPx.coerceIn(-maxPanX, maxPanX)
-            scrollYPt = scrollYPt.coerceIn(0f, maxScrollYPt)
+        LaunchedEffect(pages.size, pageMode, viewportWidthPx, viewportHeightPx) {
+            val bounds = InkCanvasGeometry.computePanAndScrollBounds(
+                pages = pages,
+                pageMode = pageMode,
+                viewportWidthPx = viewportWidthPx,
+                viewportHeightPx = viewportHeightPx,
+                horizontalPaddingPx = horizontalPaddingPx,
+                pageGapPx = pageGapPx,
+                scalePxPerPt = effectiveScale
+            )
+            panXPx = panXPx.coerceIn(-bounds.maxPanXPx, bounds.maxPanXPx)
+            scrollYPt = scrollYPt.coerceIn(0f, bounds.maxScrollYPt)
+        }
+
+        LaunchedEffect(
+            layout.pages.size,
+            layout.docOriginXPx,
+            layout.docOriginYPx,
+            layout.effectiveScalePxPerPt,
+            viewportWidthPx,
+            viewportHeightPx
+        ) {
+            val centerOverlay = Offset(viewportWidthPx * 0.5f, viewportHeightPx * 0.5f)
+            val centerMetric = InkCanvasGeometry.findPageMetricForScreenPoint(layout, centerOverlay)
+            if (centerMetric != null) {
+                val centerPt = InkCanvasGeometry.overlayPxToPagePt(centerOverlay, centerMetric, layout)
+                onViewportCenterChanged(centerMetric.page.id, centerPt)
+            }
         }
 
         LaunchedEffect(scrollToPageRequest, layout.pages.size) {
@@ -325,7 +355,6 @@ fun InkPageCanvas(
         val latestLayout by rememberUpdatedState(layout)
         val latestStylusOnly by rememberUpdatedState(stylusOnlyMode)
         val latestToolMode by rememberUpdatedState(activeToolMode)
-        val latestMaxScrollYPt by rememberUpdatedState(maxScrollYPt)
         val latestBrush by rememberUpdatedState(displayBrush)
         val latestOnStartErase by rememberUpdatedState(onStartEraseGesture)
         val latestOnEraseSegment by rememberUpdatedState(onEraseSegment)
@@ -419,7 +448,17 @@ fun InkPageCanvas(
             }
         }
 
+        val isAnyBlockEditing = blocksByPage.values.any { list ->
+            list.any { block ->
+                block.isEditingRaw || (block.id == selectedBlockId && block.type == ContentBlockType.TEXT_BOX)
+            }
+        }
+        val latestIsAnyBlockEditing by rememberUpdatedState(isAnyBlockEditing)
+        val latestPages by rememberUpdatedState(pages)
+        val latestPageMode by rememberUpdatedState(pageMode)
+
         val blocksTakePriority = (activeToolMode == ActiveToolMode.INTERACT) ||
+            isAnyBlockEditing ||
             (stylusOnlyMode && touchInteractingWithBlock)
         val allowWetInk = activeToolMode == ActiveToolMode.BRUSH &&
             !wetInkTemporarilyBlocked &&
@@ -471,6 +510,7 @@ fun InkPageCanvas(
                         val firstPointer = firstChanges.first()
                         if (firstPointer.type == PointerType.Stylus) {
                             touchInteractingWithBlock = false
+                            wetInkTemporarilyBlocked = false
                         }
 
                         val tapInRoot = firstPointer.position + overlayOriginInRoot
@@ -485,26 +525,29 @@ fun InkPageCanvas(
                             firstChanges.size == 1 &&
                             firstPointer.type == PointerType.Touch &&
                             hitBlockEntry != null &&
-                            latestToolMode != ActiveToolMode.INTERACT
+                            latestToolMode != ActiveToolMode.INTERACT &&
+                            !latestIsAnyBlockEditing
                         ) {
                             touchInteractingWithBlock = true
                             latestOnSelectBlock(hitBlockEntry.key)
-                            wetInkTemporarilyBlocked = true
                             return@awaitEachGesture
                         }
 
-                        // In INTERACT mode or active touch-block mode, let single-pointer events reach blocks
-                        if ((latestToolMode == ActiveToolMode.INTERACT ||
-                                (latestStylusOnly && touchInteractingWithBlock && firstPointer.type == PointerType.Touch)) &&
-                            firstChanges.size == 1
+                        // Bypass canvas interceptors when in INTERACT mode, editing a text/markdown block,
+                        // or interacting with a block via touch in Stylus-Only mode. Wait on Final pass
+                        // so TextField / buttons / handles receive and consume events unimpeded.
+                        if (firstChanges.size == 1 &&
+                            (latestToolMode == ActiveToolMode.INTERACT ||
+                                latestIsAnyBlockEditing ||
+                                (latestStylusOnly && touchInteractingWithBlock && firstPointer.type == PointerType.Touch))
                         ) {
-                            if (hitBlockEntry == null) {
-                                latestOnSelectBlock(null)
-                                if (latestStylusOnly && firstPointer.type == PointerType.Touch) {
-                                    touchInteractingWithBlock = false
-                                }
-                            } else {
+                            val finalPress = awaitPointerEvent(PointerEventPass.Final)
+                            val childConsumed = finalPress.changes.any { it.isConsumed }
+                            if (childConsumed || hitBlockEntry != null) {
                                 return@awaitEachGesture
+                            }
+                            if (latestStylusOnly && firstPointer.type == PointerType.Touch) {
+                                touchInteractingWithBlock = false
                             }
                         }
 
@@ -561,6 +604,7 @@ fun InkPageCanvas(
                             (sideBtnLasso || latestToolMode == ActiveToolMode.LASSO) &&
                                 (!latestStylusOnly || firstPointer.type == PointerType.Stylus) ->
                                 GestureClassification.LASSO_DRAW
+                            latestIsAnyBlockEditing -> GestureClassification.PAN_ONLY
                             latestStylusOnly && firstPointer.type == PointerType.Touch ->
                                 GestureClassification.PAN_ONLY
                             latestToolMode == ActiveToolMode.INTERACT -> GestureClassification.PAN_ONLY
@@ -642,42 +686,42 @@ fun InkPageCanvas(
                                         val zoomDelta = event.calculateZoom()
                                         val panDelta = event.calculatePan()
                                         val centroid = event.calculateCentroid(useCurrent = false)
-                                        val prevZoom = userZoom
-                                        val nextZoom = (prevZoom * zoomDelta)
-                                            .coerceIn(ViewportTransform.MIN_ZOOM, ViewportTransform.MAX_ZOOM)
-                                        val zoomRatio = nextZoom / prevZoom.coerceAtLeast(1e-4f)
-
-                                        val currentScale = latestLayout.effectiveScalePxPerPt
-                                        val nextScale = currentScale * zoomRatio
-
-                                        if (centroid != Offset.Unspecified) {
-                                            val centerOffset = centroid.x - (viewportWidthPx * 0.5f)
-                                            panXPx = (panXPx - centerOffset) * zoomRatio + centerOffset + panDelta.x
-                                            val curScrollPx = scrollYPt * currentScale
-                                            val newScrollPx = (curScrollPx + centroid.y) * zoomRatio - centroid.y - panDelta.y
-                                            scrollYPt = (newScrollPx / nextScale.coerceAtLeast(1e-4f))
-                                                .coerceIn(0f, latestMaxScrollYPt)
-                                        } else {
-                                            panXPx += panDelta.x
-                                            scrollYPt = (scrollYPt - panDelta.y / nextScale.coerceAtLeast(1e-4f))
-                                                .coerceIn(0f, latestMaxScrollYPt)
-                                        }
-
-                                        userZoom = nextZoom
-                                        val maxPanX = ((latestLayout.maxPageWidthPx * zoomRatio - viewportWidthPx) * 0.5f + horizontalPaddingPx)
-                                            .coerceAtLeast(0f)
-                                        panXPx = if (nextZoom <= 1.02f) 0f else panXPx.coerceIn(-maxPanX, maxPanX)
+                                        val transformed = InkCanvasGeometry.transformPinchViewport(
+                                            pages = latestPages,
+                                            pageMode = latestPageMode,
+                                            viewportWidthPx = viewportWidthPx,
+                                            viewportHeightPx = viewportHeightPx,
+                                            horizontalPaddingPx = horizontalPaddingPx,
+                                            pageGapPx = pageGapPx,
+                                            prevZoom = userZoom,
+                                            prevPanXPx = panXPx,
+                                            prevScrollYPt = scrollYPt,
+                                            zoomDelta = zoomDelta,
+                                            panDeltaPx = panDelta,
+                                            centroidPx = centroid
+                                        )
+                                        userZoom = transformed.nextZoom
+                                        panXPx = transformed.nextPanXPx
+                                        scrollYPt = transformed.nextScrollYPt
 
                                         pressed.forEach { it.consume() }
                                     }
                                     GestureClassification.PAN_ONLY -> {
                                         val delta = ch.position - ch.previousPosition
                                         val scale = latestLayout.effectiveScalePxPerPt.coerceAtLeast(1e-4f)
+                                        val bounds = InkCanvasGeometry.computePanAndScrollBounds(
+                                            pages = latestPages,
+                                            pageMode = latestPageMode,
+                                            viewportWidthPx = viewportWidthPx,
+                                            viewportHeightPx = viewportHeightPx,
+                                            horizontalPaddingPx = horizontalPaddingPx,
+                                            pageGapPx = pageGapPx,
+                                            scalePxPerPt = scale
+                                        )
                                         scrollYPt = (scrollYPt - delta.y / scale)
-                                            .coerceIn(0f, latestMaxScrollYPt)
-                                        val maxPanX = ((latestLayout.maxPageWidthPx - viewportWidthPx) * 0.5f + horizontalPaddingPx)
-                                            .coerceAtLeast(0f)
-                                        panXPx = if (userZoom <= 1.02f) 0f else (panXPx + delta.x).coerceIn(-maxPanX, maxPanX)
+                                            .coerceIn(0f, bounds.maxScrollYPt)
+                                        panXPx = (panXPx + delta.x)
+                                            .coerceIn(-bounds.maxPanXPx, bounds.maxPanXPx)
                                         pressed.forEach { it.consume() }
                                     }
                                     GestureClassification.ERASE -> {
@@ -767,14 +811,16 @@ fun InkPageCanvas(
                                     }
                                 }
                                 GestureClassification.PAN_ONLY -> {
-                                    if (hitBlockEntry == null &&
-                                        maxTravelSq <= tapSlopPx * tapSlopPx &&
-                                        (latestToolMode == ActiveToolMode.INTERACT || latestTapJumpAudio)
-                                    ) {
-                                        val metric = InkCanvasGeometry.findPageMetricForScreenPoint(latestLayout, initialPressPos)
-                                        if (metric != null) {
-                                            val tapPt = InkCanvasGeometry.overlayPxToPagePt(initialPressPos, metric, latestLayout)
-                                            latestOnTapStroke(metric.page.id, tapPt)
+                                    if (hitBlockEntry == null && maxTravelSq <= tapSlopPx * tapSlopPx) {
+                                        if (latestIsAnyBlockEditing || latestToolMode == ActiveToolMode.INTERACT) {
+                                            latestOnSelectBlock(null)
+                                        }
+                                        if (latestToolMode == ActiveToolMode.INTERACT || latestTapJumpAudio) {
+                                            val metric = InkCanvasGeometry.findPageMetricForScreenPoint(latestLayout, initialPressPos)
+                                            if (metric != null) {
+                                                val tapPt = InkCanvasGeometry.overlayPxToPagePt(initialPressPos, metric, latestLayout)
+                                                latestOnTapStroke(metric.page.id, tapPt)
+                                            }
                                         }
                                     }
                                 }
@@ -941,8 +987,18 @@ fun InkPageCanvas(
             if (abs(userZoom - 1.0f) > 0.04f || abs(panXPx) > 8f) {
                 Surface(
                     onClick = {
+                        val fitBounds = InkCanvasGeometry.computePanAndScrollBounds(
+                            pages = pages,
+                            pageMode = pageMode,
+                            viewportWidthPx = viewportWidthPx,
+                            viewportHeightPx = viewportHeightPx,
+                            horizontalPaddingPx = horizontalPaddingPx,
+                            pageGapPx = pageGapPx,
+                            scalePxPerPt = fitScale
+                        )
                         userZoom = 1.0f
                         panXPx = 0f
+                        scrollYPt = scrollYPt.coerceIn(0f, fitBounds.maxScrollYPt)
                     },
                     shape = MaterialTheme.shapes.small,
                     color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.94f)

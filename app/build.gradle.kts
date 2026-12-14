@@ -129,6 +129,10 @@ dependencies {
     implementation(libs.androidx.biometric)
     implementation(libs.mlkit.document.scanner)
 
+    // Stabilization: Coil 2 & CommonMark GFM parser
+    implementation(libs.coil.compose)
+    implementation(libs.bundles.commonmark)
+
     // Unit & Instrumentation Tests
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)

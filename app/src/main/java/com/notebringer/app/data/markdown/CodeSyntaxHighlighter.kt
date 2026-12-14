@@ -58,11 +58,16 @@ object CodeSyntaxHighlighter {
         language: String,
         isDarkPaper: Boolean
     ): AnnotatedString {
-        val tokens = tokenize(code, language)
+        val cappedCode = if (code.length > 50_000) code.substring(0, 50_000) else code
+        val codeLen = cappedCode.length
+        val tokens = tokenize(cappedCode, language)
         val palette = if (isDarkPaper) DarkSyntaxPalette else LightSyntaxPalette
         return buildAnnotatedString {
-            append(code)
+            append(cappedCode)
             for (token in tokens) {
+                val safeStart = token.start.coerceIn(0, codeLen)
+                val safeEnd = token.end.coerceIn(safeStart, codeLen)
+                if (safeStart >= safeEnd) continue
                 val style = when (token.kind) {
                     SyntaxTokenKind.KEYWORD -> SpanStyle(
                         color = palette.keyword,
@@ -74,7 +79,7 @@ object CodeSyntaxHighlighter {
                     SyntaxTokenKind.PREPROCESSOR -> SpanStyle(color = palette.preprocessor)
                     SyntaxTokenKind.TYPE_OR_KEY -> SpanStyle(color = palette.typeOrKey)
                 }
-                addStyle(style, token.start, token.end)
+                addStyle(style, safeStart, safeEnd)
             }
         }
     }
@@ -156,7 +161,7 @@ object CodeSyntaxHighlighter {
                 i++
                 while (i < len) {
                     if (code[i] == '\\') {
-                        i += 2
+                        i = (i + 2).coerceAtMost(len)
                         continue
                     }
                     if (code[i] == ch) {

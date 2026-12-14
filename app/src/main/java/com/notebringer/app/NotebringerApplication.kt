@@ -6,6 +6,7 @@ import android.content.ComponentCallbacks2
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import com.notebringer.app.core.CrashLogStore
 import com.notebringer.app.core.MemoryProfile
 import com.notebringer.app.data.pdf.PdfBackgroundRenderer
 import com.notebringer.app.data.repository.EditorRepository
@@ -35,6 +36,7 @@ class NotebringerApplication : Application(), Application.ActivityLifecycleCallb
 
     override fun onCreate() {
         super.onCreate()
+        CrashLogStore.install(this)
         // Initialize shared singleton LaTeX renderer honoring the resolved memory tier early
         SharedLatexBitmapRenderer.getOrCreate(this, memoryProfile)
         registerActivityLifecycleCallbacks(this)

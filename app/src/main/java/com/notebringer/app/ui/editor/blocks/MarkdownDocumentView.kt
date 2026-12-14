@@ -4,15 +4,16 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.material3.Checkbox
@@ -283,20 +284,20 @@ private fun MarkdownBlocksColumn(
                 }
                 is MarkdownBlock.Blockquote -> {
                     val quoteBg = if (isDarkPaper) Color(0xFF1A1D24) else Color(0xFFF1F5F9)
-                    Row(
+                    val quoteBarColor = MaterialTheme.colorScheme.primary
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(IntrinsicSize.Min)
                             .background(quoteBg, MaterialTheme.shapes.extraSmall)
-                            .padding(end = 8.dp)
+                            .drawBehind {
+                                drawRect(
+                                    color = quoteBarColor,
+                                    topLeft = Offset.Zero,
+                                    size = Size(3.dp.toPx(), size.height)
+                                )
+                            }
+                            .padding(start = 13.dp, end = 8.dp, top = 6.dp, bottom = 6.dp)
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .width(3.dp)
-                                .fillMaxHeight()
-                                .background(MaterialTheme.colorScheme.primary)
-                        )
-                        Spacer(modifier = Modifier.width(10.dp))
                         MarkdownBlocksColumn(
                             blocks = block.children,
                             isDarkPaper = isDarkPaper,
@@ -307,9 +308,7 @@ private fun MarkdownBlocksColumn(
                             onOpenUrl = onOpenUrl,
                             smartLinksEnabled = smartLinksEnabled,
                             onSmartLinkClick = onSmartLinkClick,
-                            modifier = Modifier
-                                .weight(1f)
-                                .padding(vertical = 6.dp)
+                            modifier = Modifier.fillMaxWidth()
                         )
                     }
                 }
@@ -384,14 +383,18 @@ fun InlineMarkdownText(
                     append(raw)
                     return
                 }
+                val rawLen = raw.length
                 var cursor = 0
                 for (link in detected) {
-                    if (link.start > cursor) {
-                        append(raw.substring(cursor, link.start))
+                    val start = link.start.coerceIn(0, rawLen)
+                    val end = link.end.coerceIn(0, rawLen)
+                    if (end <= start || start < cursor) continue
+                    if (start > cursor) {
+                        append(raw.substring(cursor, start))
                     }
                     pushLink(
                         LinkAnnotation.Clickable(
-                            tag = "smart_${link.kind.name}_${link.start}",
+                            tag = "smart_${link.kind.name}_$start",
                             styles = TextLinkStyles(
                                 style = SpanStyle(
                                     color = linkColor,
@@ -403,11 +406,11 @@ fun InlineMarkdownText(
                             }
                         )
                     )
-                    append(raw.substring(link.start, link.end))
+                    append(raw.substring(start, end))
                     pop()
-                    cursor = link.end
+                    cursor = end
                 }
-                if (cursor < raw.length) {
+                if (cursor < rawLen) {
                     append(raw.substring(cursor))
                 }
             }
@@ -444,7 +447,7 @@ fun InlineMarkdownText(
                         }
                         is MarkdownInline.InlineMath -> {
                             val key = "math_${mathCursor++}"
-                            appendInlineContent(key, node.latex)
+                            appendInlineContent(key, node.latex.ifBlank { "[math]" })
                         }
                         is MarkdownInline.Link -> {
                             pushLink(
@@ -486,10 +489,14 @@ fun InlineMarkdownText(
                 textColorArgb = textColorArgb
             )
         )
-        val widthDp = cached?.widthDp ?: (latex.length * 7f).coerceIn(22f, 220f)
-        val heightDp = cached?.heightDp ?: (fontSizeSp * 1.35f)
-        val widthSp = with(density) { widthDp.dp.toSp() }
-        val heightSp = with(density) { heightDp.dp.toSp() }
+        val rawWidthDp = cached?.widthDp ?: (latex.length * 7f).coerceIn(22f, 220f)
+        val rawHeightDp = cached?.heightDp ?: (fontSizeSp * 1.35f)
+        val safeWidthDp = rawWidthDp.takeIf { it.isFinite() }?.coerceIn(12f, 320f) ?: 24f
+        val safeHeightDp = rawHeightDp.takeIf { it.isFinite() }?.coerceIn(14f, 160f) ?: 20f
+        val widthSpVal = with(density) { safeWidthDp.dp.toSp().value }.takeIf { it.isFinite() }?.coerceIn(12f, 320f) ?: 24f
+        val heightSpVal = with(density) { safeHeightDp.dp.toSp().value }.takeIf { it.isFinite() }?.coerceIn(14f, 160f) ?: 20f
+        val widthSp = widthSpVal.sp
+        val heightSp = heightSpVal.sp
 
         key to InlineTextContent(
             placeholder = Placeholder(

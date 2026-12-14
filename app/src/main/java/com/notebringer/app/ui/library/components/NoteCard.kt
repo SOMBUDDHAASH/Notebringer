@@ -1,8 +1,7 @@
 package com.notebringer.app.ui.library.components
 
-import android.graphics.BitmapFactory
+import android.graphics.Bitmap
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -37,25 +36,23 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
+import coil.request.CachePolicy
+import coil.request.ImageRequest
 import com.notebringer.app.data.local.entity.NoteWithTags
 import com.notebringer.app.data.local.entity.PageMode
 import com.notebringer.app.data.local.storage.VaultStorageManager
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.DateFormat
 import java.util.Date
@@ -308,32 +305,22 @@ private fun NotePreviewCover(
     pageMode: PageMode
 ) {
     val context = LocalContext.current
-    val thumbnailBitmap by produceState<ImageBitmap?>(
-        initialValue = null,
-        key1 = thumbnailRelativePath,
-        key2 = isLocked,
-        key3 = updatedAt
-    ) {
+    val thumbFile = remember(thumbnailRelativePath, isLocked, updatedAt) {
         if (isLocked || thumbnailRelativePath.isNullOrBlank()) {
-            value = null
-            return@produceState
-        }
-        value = withContext(Dispatchers.IO) {
+            null
+        } else {
             runCatching {
                 val vaultRoot = File(context.filesDir, VaultStorageManager.VAULT_DIR_NAME).canonicalFile
-                val thumbFile = File(vaultRoot, thumbnailRelativePath).canonicalFile
-                if (!thumbFile.path.startsWith(vaultRoot.path + File.separator) || !thumbFile.exists()) {
-                    null
+                val candidate = File(vaultRoot, thumbnailRelativePath).canonicalFile
+                if (candidate.path.startsWith(vaultRoot.path + File.separator) && candidate.isFile) {
+                    candidate
                 } else {
-                    val opts = BitmapFactory.Options().apply {
-                        // Opaque JPEG/WebP thumbnails need half the RAM using RGB_565 on 4 GB tablets
-                        inPreferredConfig = android.graphics.Bitmap.Config.RGB_565
-                    }
-                    BitmapFactory.decodeFile(thumbFile.absolutePath, opts)?.asImageBitmap()
+                    null
                 }
             }.getOrNull()
         }
     }
+    var thumbLoadFailed by remember(thumbFile, updatedAt) { mutableStateOf(false) }
 
     Surface(
         modifier = Modifier
@@ -363,12 +350,22 @@ private fun NotePreviewCover(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-        } else if (thumbnailBitmap != null) {
+        } else if (thumbFile != null && !thumbLoadFailed) {
             Box(modifier = Modifier.fillMaxSize()) {
-                Image(
-                    bitmap = thumbnailBitmap!!,
+                val imageRequest = remember(thumbFile, updatedAt) {
+                    ImageRequest.Builder(context)
+                        .data(thumbFile)
+                        .bitmapConfig(Bitmap.Config.RGB_565)
+                        .memoryCacheKey("${thumbFile.absolutePath}:$updatedAt")
+                        .diskCachePolicy(CachePolicy.DISABLED)
+                        .crossfade(false)
+                        .build()
+                }
+                AsyncImage(
+                    model = imageRequest,
                     contentDescription = "Note preview",
                     contentScale = ContentScale.Crop,
+                    onError = { thumbLoadFailed = true },
                     modifier = Modifier.fillMaxSize()
                 )
                 if (hasPdf) {
