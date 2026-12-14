@@ -54,10 +54,17 @@ data class FolderEntity(
             parentColumns = ["id"],
             childColumns = ["folder_id"],
             onDelete = ForeignKey.SET_NULL
+        ),
+        ForeignKey(
+            entity = NoteEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["parent_note_id"],
+            onDelete = ForeignKey.SET_NULL
         )
     ],
     indices = [
         Index(value = ["folder_id"]),
+        Index(value = ["parent_note_id"]),
         Index(value = ["is_trashed", "is_pinned", "updated_at"]),
         Index(value = ["is_favorite", "is_trashed"])
     ]
@@ -67,6 +74,8 @@ data class NoteEntity(
     val id: String = newVaultId(),
     @ColumnInfo(name = "folder_id")
     val folderId: String? = null,
+    @ColumnInfo(name = "parent_note_id")
+    val parentNoteId: String? = null,
     val title: String,
     @ColumnInfo(name = "page_mode")
     val pageMode: PageMode = PageMode.PAGED,
@@ -294,4 +303,87 @@ data class NoteTagCrossRef(
     val noteId: String,
     @ColumnInfo(name = "tag_id")
     val tagId: String
+)
+
+@Entity(
+    tableName = "note_links",
+    primaryKeys = ["source_note_id", "target_note_id"],
+    foreignKeys = [
+        ForeignKey(
+            entity = NoteEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["source_note_id"],
+            onDelete = ForeignKey.CASCADE
+        ),
+        ForeignKey(
+            entity = NoteEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["target_note_id"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [
+        Index(value = ["target_note_id"])
+    ]
+)
+data class NoteLinkEntity(
+    @ColumnInfo(name = "source_note_id")
+    val sourceNoteId: String,
+    @ColumnInfo(name = "target_note_id")
+    val targetNoteId: String,
+    @ColumnInfo(name = "created_at")
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "note_revisions",
+    foreignKeys = [
+        ForeignKey(
+            entity = NoteEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["note_id"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [
+        Index(value = ["note_id", "created_at"])
+    ]
+)
+data class NoteRevisionEntity(
+    @PrimaryKey
+    val id: String = newVaultId(),
+    @ColumnInfo(name = "note_id")
+    val noteId: String,
+    val title: String,
+    @ColumnInfo(name = "blocks_snapshot_json")
+    val blocksSnapshotJson: String,
+    @ColumnInfo(name = "created_at")
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "note_attributes",
+    foreignKeys = [
+        ForeignKey(
+            entity = NoteEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["note_id"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [
+        Index(value = ["note_id", "attr_key"], unique = true)
+    ]
+)
+data class NoteAttributeEntity(
+    @PrimaryKey
+    val id: String = newVaultId(),
+    @ColumnInfo(name = "note_id")
+    val noteId: String,
+    @ColumnInfo(name = "attr_key", collate = ColumnInfo.NOCASE)
+    val attrKey: String,
+    @ColumnInfo(name = "attr_value")
+    val attrValue: String,
+    @ColumnInfo(name = "created_at")
+    val createdAt: Long = System.currentTimeMillis()
 )

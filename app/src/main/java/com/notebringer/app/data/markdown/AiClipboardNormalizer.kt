@@ -502,6 +502,7 @@ object AiClipboardNormalizer {
                 is MarkdownInline.Italic -> countInlines(node.children)
                 is MarkdownInline.Strikethrough -> countInlines(node.children)
                 is MarkdownInline.Link -> countInlines(node.label)
+                is MarkdownInline.WikiLink -> 0
                 else -> 0
             }
         }

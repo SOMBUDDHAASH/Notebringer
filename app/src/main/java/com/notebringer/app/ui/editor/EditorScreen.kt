@@ -10,6 +10,8 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,11 +24,23 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -41,6 +55,8 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.layout.boundsInParent
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
@@ -69,6 +85,8 @@ import com.notebringer.app.ui.editor.components.FavoritesBar
 import com.notebringer.app.ui.editor.components.ImageCropDialog
 import com.notebringer.app.ui.editor.components.LockedNoteCover
 import com.notebringer.app.ui.editor.components.PageSettingsSheet
+import com.notebringer.app.ui.editor.components.RevisionHistoryDialog
+import com.notebringer.app.ui.editor.components.SlashNotePickerDialog
 import com.notebringer.app.ui.editor.components.StylusQuickPalette
 import com.notebringer.app.ui.editor.sorter.PageSorterScreen
 import com.notebringer.app.ui.pdf.ExportPdfDialog
@@ -76,6 +94,7 @@ import com.notebringer.app.ui.pdf.ExportPdfDialog
 @Composable
 fun EditorScreen(
     onBack: () -> Unit,
+    onOpenNote: (String) -> Unit = {},
     viewModel: EditorViewModel = hiltViewModel()
 ) {
     val context = LocalContext.current
@@ -96,6 +115,12 @@ fun EditorScreen(
         snackbarHostState.showSnackbar(msg)
         viewModel.clearStatusMessage()
     }
+    LaunchedEffect(uiState.navigateToNoteRequest) {
+        val nextNoteId = uiState.navigateToNoteRequest ?: return@LaunchedEffect
+        viewModel.consumeNavigateToNoteRequest()
+        onOpenNote(nextNoteId)
+    }
+    var showCreateSubNoteDialog by remember { mutableStateOf(false) }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     var pendingSafOptions by remember { mutableStateOf<ExportPdfOptions?>(null) }
@@ -333,6 +358,8 @@ fun EditorScreen(
                 onOpenPageSorter = { viewModel.setShowPageSorter(true) },
                 onTogglePageMode = viewModel::togglePageMode,
                 onOpenPageSettings = { viewModel.setShowPageSettingsSheet(true) },
+                onOpenRevisionHistory = { viewModel.setShowRevisionHistoryDialog(true) },
+                onCreateSubNote = { showCreateSubNoteDialog = true },
                 onExportToPdf = { viewModel.setShowExportPdfDialog(true) },
                 onToggleToolbarCollapsed = viewModel::toggleToolbarCollapsed
             )
@@ -405,6 +432,76 @@ fun EditorScreen(
                     .padding(innerPadding)
                     .imePadding()
             ) {
+                if (uiState.parentBreadcrumb.isNotEmpty() || uiState.childNotes.isNotEmpty()) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState())
+                                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                uiState.parentBreadcrumb.forEach { ancestor ->
+                                    Text(
+                                        text = ancestor.title.ifBlank { "Untitled" },
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier
+                                            .clickable { viewModel.openNoteViaNavigation(ancestor.id) }
+                                            .padding(vertical = 4.dp, horizontal = 2.dp)
+                                    )
+                                    Text(
+                                        text = ">",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Text(
+                                    text = uiState.editableTitle.ifBlank { note.title },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                uiState.childNotes.forEach { child ->
+                                    AssistChip(
+                                        onClick = { viewModel.openNoteViaNavigation(child.id) },
+                                        label = {
+                                            Text(
+                                                text = child.title.ifBlank { "Untitled" },
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    )
+                                }
+                                AssistChip(
+                                    onClick = { showCreateSubNoteDialog = true },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Add,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                    },
+                                    label = { Text("Sub-note") }
+                                )
+                            }
+                            HorizontalDivider(
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                            )
+                        }
+                    }
+                }
+
                 AnimatedVisibility(visible = uiState.showAudioBar || uiState.recordingSession != null) {
                     AudioBar(
                         recordingSession = uiState.recordingSession,
@@ -453,6 +550,10 @@ fun EditorScreen(
                         stylusButtonAction = uiState.stylusButtonAction,
                         smartLinksEnabled = uiState.smartLinksEnabled,
                         onSmartLinkError = viewModel::postStatusMessage,
+                        pendingBlockTextReplacement = uiState.pendingBlockTextReplacement,
+                        onConsumePendingTextReplacement = viewModel::consumeBlockTextReplacement,
+                        onOpenWikiLink = viewModel::onWikiLinkClicked,
+                        onRequestSlashLinkPicker = viewModel::requestSlashLinkPicker,
                         lassoPageId = uiState.lassoPageId,
                         selectedStrokeIds = uiState.selectedStrokeIds,
                         selectionBoundsPt = uiState.selectionBoundsPt,
@@ -611,6 +712,11 @@ fun EditorScreen(
             smartLinksEnabled = uiState.smartLinksEnabled,
             stylusButtonAction = uiState.stylusButtonAction,
             activePage = uiState.activePage,
+            attributes = uiState.attributes,
+            backlinks = uiState.backlinks,
+            onUpsertAttribute = viewModel::upsertCustomAttribute,
+            onDeleteAttribute = viewModel::deleteCustomAttribute,
+            onOpenBacklinkNote = viewModel::openNoteViaNavigation,
             onTogglePageMode = viewModel::togglePageMode,
             onUpdateDefaults = viewModel::updateNoteDefaults,
             onUpdateCurrentPageOverrides = { tpl: PaperTemplate?, thm: PaperTheme? ->
@@ -648,6 +754,75 @@ fun EditorScreen(
             },
             onCancelExport = viewModel::cancelPdfExport,
             onDismiss = { viewModel.setShowExportPdfDialog(false) }
+        )
+    }
+
+    uiState.pendingSlashLinkRequest?.let {
+        SlashNotePickerDialog(
+            currentNoteId = viewModel.noteId,
+            availableNotes = uiState.allActiveNotes,
+            onSelectTitle = viewModel::completeSlashLinkSelection,
+            onDismiss = viewModel::dismissSlashLinkPicker
+        )
+    }
+
+    uiState.pendingMissingWikiLinkTitle?.let { missingTitle ->
+        AlertDialog(
+            onDismissRequest = viewModel::dismissMissingWikiLinkDialog,
+            title = { Text("Create linked note?") },
+            text = {
+                Text("\"$missingTitle\" does not exist yet. Would you like to create and open it now?")
+            },
+            confirmButton = {
+                TextButton(onClick = viewModel::confirmCreateAndOpenMissingWikiLink) {
+                    Text("Create & Open")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = viewModel::dismissMissingWikiLinkDialog) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    if (uiState.showRevisionHistoryDialog) {
+        RevisionHistoryDialog(
+            revisions = uiState.revisions,
+            onRestore = viewModel::restoreRevision,
+            onDismiss = { viewModel.setShowRevisionHistoryDialog(false) }
+        )
+    }
+
+    if (showCreateSubNoteDialog) {
+        var subTitle by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showCreateSubNoteDialog = false },
+            title = { Text("New Sub-Note") },
+            text = {
+                OutlinedTextField(
+                    value = subTitle,
+                    onValueChange = { subTitle = it },
+                    label = { Text("Sub-note title") },
+                    placeholder = { Text("Lecture 1") },
+                    singleLine = true
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showCreateSubNoteDialog = false
+                        viewModel.createChildSubNote(subTitle)
+                    }
+                ) {
+                    Text("Create")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCreateSubNoteDialog = false }) {
+                    Text("Cancel")
+                }
+            }
         )
     }
 }

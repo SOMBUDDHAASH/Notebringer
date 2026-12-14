@@ -53,6 +53,7 @@ import com.notebringer.app.ui.theme.AccentSwatchColors
 @Composable
 fun CreateNoteDialog(
     initialFolderId: String?,
+    dialogTitle: String = "New Note",
     onDismiss: () -> Unit,
     onConfirm: (
         title: String,
@@ -71,7 +72,7 @@ fun CreateNoteDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("New Note") },
+        title = { Text(dialogTitle) },
         text = {
             Column(
                 modifier = Modifier

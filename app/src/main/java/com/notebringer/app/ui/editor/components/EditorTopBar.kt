@@ -13,8 +13,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Redo
 import androidx.compose.material.icons.automirrored.rounded.Undo
+import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.DocumentScanner
 import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
@@ -78,6 +80,8 @@ fun EditorTopBar(
     onOpenPageSorter: () -> Unit,
     onTogglePageMode: () -> Unit,
     onOpenPageSettings: () -> Unit,
+    onOpenRevisionHistory: () -> Unit = {},
+    onCreateSubNote: () -> Unit = {},
     onExportToPdf: () -> Unit,
     onToggleToolbarCollapsed: () -> Unit
 ) {
@@ -305,6 +309,26 @@ fun EditorTopBar(
                             onClick = {
                                 overflowExpanded = false
                                 onOpenPageSettings()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("New Sub-Note") },
+                            leadingIcon = {
+                                Icon(Icons.Rounded.AccountTree, contentDescription = null)
+                            },
+                            onClick = {
+                                overflowExpanded = false
+                                onCreateSubNote()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Revision History") },
+                            leadingIcon = {
+                                Icon(Icons.Rounded.History, contentDescription = null)
+                            },
+                            onClick = {
+                                overflowExpanded = false
+                                onOpenRevisionHistory()
                             }
                         )
                         DropdownMenuItem(

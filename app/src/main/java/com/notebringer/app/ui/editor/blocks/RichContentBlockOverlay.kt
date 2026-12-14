@@ -5,6 +5,7 @@ import android.content.ClipboardManager
 import android.graphics.Bitmap
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -19,7 +20,9 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.Check
@@ -33,6 +36,7 @@ import androidx.compose.material.icons.outlined.FlipToFront
 import androidx.compose.material.icons.outlined.OpenInFull
 import androidx.compose.material.icons.outlined.Rotate90DegreesCw
 import androidx.compose.material.icons.outlined.ViewAgenda
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -58,11 +62,16 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
 import coil.compose.AsyncImage
 import coil.request.CachePolicy
 import coil.request.ImageRequest
@@ -72,13 +81,17 @@ import com.notebringer.app.data.local.entity.BlockPlacement
 import com.notebringer.app.data.local.entity.ContentBlockEntity
 import com.notebringer.app.data.local.entity.ContentBlockType
 import com.notebringer.app.data.local.storage.VaultStorageManager
+import com.notebringer.app.data.markdown.ActiveSlashQuery
 import com.notebringer.app.data.markdown.AiClipboardNormalizer
-import com.notebringer.app.data.markdown.MarkdownInline
 import com.notebringer.app.data.markdown.MarkdownMathParser
+import com.notebringer.app.data.markdown.SlashCommandEngine
+import com.notebringer.app.data.markdown.SlashCommandId
 import com.notebringer.app.data.markdown.SmartLinkIntentHelper
 import com.notebringer.app.data.media.ImageBlockMetadata
 import com.notebringer.app.data.media.ImageTransformRenderer
+import com.notebringer.app.ui.editor.PendingBlockTextReplacement
 import java.io.File
+import java.time.LocalDate
 import kotlin.math.roundToInt
 
 private class ImageBlockCoilTransformation(
@@ -111,6 +124,10 @@ fun RichContentBlockOverlay(
     isInteractive: Boolean,
     smartLinksEnabled: Boolean = true,
     onSmartLinkError: (String) -> Unit = {},
+    pendingTextReplacement: PendingBlockTextReplacement? = null,
+    onConsumePendingTextReplacement: () -> Unit = {},
+    onOpenWikiLink: (String) -> Unit = {},
+    onRequestSlashLinkPicker: (ActiveSlashQuery) -> Unit = {},
     onSelect: () -> Unit,
     onToggleEditRaw: () -> Unit,
     onRawContentChange: (String) -> Unit,
@@ -133,8 +150,22 @@ fun RichContentBlockOverlay(
     var dragYPt by remember(block.id, block.yPt) { mutableFloatStateOf(block.yPt) }
     var dragWidthPt by remember(block.id, block.widthPt) { mutableFloatStateOf(block.widthPt) }
     var dragHeightPt by remember(block.id, block.heightPt) { mutableFloatStateOf(block.heightPt) }
-    var draftRawText by remember(block.id, block.rawContent, block.isEditingRaw) {
-        mutableStateOf(block.rawContent)
+    var draftFieldValue by remember(block.id, block.isEditingRaw) {
+        mutableStateOf(
+            TextFieldValue(
+                text = block.rawContent,
+                selection = TextRange(block.rawContent.length)
+            )
+        )
+    }
+
+    LaunchedEffect(block.rawContent) {
+        if (draftFieldValue.text != block.rawContent) {
+            draftFieldValue = TextFieldValue(
+                text = block.rawContent,
+                selection = TextRange(block.rawContent.length)
+            )
+        }
     }
 
     val imageMetadata = remember(block.metadataJson) {
@@ -151,6 +182,21 @@ fun RichContentBlockOverlay(
     val keyboardController = LocalSoftwareKeyboardController.current
     LaunchedEffect(block.id, block.isEditingRaw) {
         if (block.isEditingRaw && isInteractive) {
+            runCatching {
+                textFocusRequester.requestFocus()
+                keyboardController?.show()
+            }
+        }
+    }
+    LaunchedEffect(pendingTextReplacement?.nonce) {
+        if (pendingTextReplacement != null && pendingTextReplacement.blockId == block.id) {
+            val safeCursor = pendingTextReplacement.newCursorIndex
+                .coerceIn(0, pendingTextReplacement.newText.length)
+            draftFieldValue = TextFieldValue(
+                text = pendingTextReplacement.newText,
+                selection = TextRange(safeCursor)
+            )
+            onConsumePendingTextReplacement()
             runCatching {
                 textFocusRequester.requestFocus()
                 keyboardController?.show()
@@ -357,39 +403,142 @@ fun RichContentBlockOverlay(
                                 }
                             }
                         } else if (block.isEditingRaw) {
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                OutlinedTextField(
-                                    value = draftRawText,
-                                    onValueChange = { updated ->
-                                        draftRawText = updated
-                                        onRawContentChange(updated)
-                                    },
-                                    placeholder = {
-                                        Text(
-                                            text = if (block.type == ContentBlockType.TEXT_BOX) {
-                                                "Type text…"
-                                            } else {
-                                                "Edit Markdown / LaTeX…"
-                                            },
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = textColor.copy(alpha = 0.45f)
-                                        )
-                                    },
-                                    textStyle = TextStyle(
-                                        fontFamily = if (block.type == ContentBlockType.TEXT_BOX) {
-                                            FontFamily.Default
-                                        } else {
-                                            FontFamily.Monospace
-                                        },
-                                        fontSize = if (block.type == ContentBlockType.TEXT_BOX) 14.5.sp else 12.5.sp,
-                                        color = textColor
-                                    ),
-                                    maxLines = 14,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(min = 96.dp, max = 300.dp)
-                                        .focusRequester(textFocusRequester)
+                            val activeSlashQuery = remember(draftFieldValue) {
+                                SlashCommandEngine.detectActiveQuery(
+                                    text = draftFieldValue.text,
+                                    cursorIndex = draftFieldValue.selection.start
                                 )
+                            }
+                            val filteredSlashCommands = remember(activeSlashQuery?.query) {
+                                if (activeSlashQuery != null) {
+                                    SlashCommandEngine.filterCommands(activeSlashQuery.query)
+                                } else {
+                                    emptyList()
+                                }
+                            }
+
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Box(modifier = Modifier.fillMaxWidth()) {
+                                    OutlinedTextField(
+                                        value = draftFieldValue,
+                                        onValueChange = { updated ->
+                                            draftFieldValue = updated
+                                            onRawContentChange(updated.text)
+                                        },
+                                        placeholder = {
+                                            Text(
+                                                text = if (block.type == ContentBlockType.TEXT_BOX) {
+                                                    "Type text or / for commands…"
+                                                } else {
+                                                    "Edit Markdown / LaTeX or type /…"
+                                                },
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = textColor.copy(alpha = 0.45f)
+                                            )
+                                        },
+                                        textStyle = TextStyle(
+                                            fontFamily = if (block.type == ContentBlockType.TEXT_BOX) {
+                                                FontFamily.Default
+                                            } else {
+                                                FontFamily.Monospace
+                                            },
+                                            fontSize = if (block.type == ContentBlockType.TEXT_BOX) 14.5.sp else 12.5.sp,
+                                            color = textColor
+                                        ),
+                                        maxLines = 14,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 96.dp, max = 300.dp)
+                                            .focusRequester(textFocusRequester)
+                                    )
+
+                                    if (isInteractive && activeSlashQuery != null && filteredSlashCommands.isNotEmpty()) {
+                                        Popup(
+                                            alignment = Alignment.TopStart,
+                                            properties = PopupProperties(focusable = false)
+                                        ) {
+                                            Surface(
+                                                shape = MaterialTheme.shapes.medium,
+                                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                                tonalElevation = 6.dp,
+                                                shadowElevation = 8.dp,
+                                                border = BorderStroke(
+                                                    1.dp,
+                                                    MaterialTheme.colorScheme.outlineVariant
+                                                ),
+                                                modifier = Modifier
+                                                    .width(256.dp)
+                                                    .heightIn(max = 220.dp)
+                                            ) {
+                                                Column(
+                                                    modifier = Modifier
+                                                        .verticalScroll(rememberScrollState())
+                                                        .padding(vertical = 4.dp)
+                                                ) {
+                                                    filteredSlashCommands.forEachIndexed { idx, cmd ->
+                                                        Row(
+                                                            modifier = Modifier
+                                                                .fillMaxWidth()
+                                                                .clickable {
+                                                                    if (cmd.id == SlashCommandId.LINK) {
+                                                                        onRequestSlashLinkPicker(activeSlashQuery)
+                                                                    } else {
+                                                                        val applied = SlashCommandEngine.applyCommand(
+                                                                            text = draftFieldValue.text,
+                                                                            activeQuery = activeSlashQuery,
+                                                                            commandId = cmd.id,
+                                                                            todayIsoDate = LocalDate.now().toString()
+                                                                        )
+                                                                        draftFieldValue = TextFieldValue(
+                                                                            text = applied.newText,
+                                                                            selection = TextRange(applied.newCursorIndex)
+                                                                        )
+                                                                        onRawContentChange(applied.newText)
+                                                                        runCatching { textFocusRequester.requestFocus() }
+                                                                    }
+                                                                }
+                                                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                        ) {
+                                                            Surface(
+                                                                shape = MaterialTheme.shapes.extraSmall,
+                                                                color = MaterialTheme.colorScheme.primaryContainer
+                                                            ) {
+                                                                Text(
+                                                                    text = "/${cmd.trigger}",
+                                                                    style = MaterialTheme.typography.labelSmall.copy(
+                                                                        fontFamily = FontFamily.Monospace,
+                                                                        fontWeight = FontWeight.SemiBold
+                                                                    ),
+                                                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                                )
+                                                            }
+                                                            Column(modifier = Modifier.weight(1f)) {
+                                                                Text(
+                                                                    text = cmd.title,
+                                                                    style = MaterialTheme.typography.bodySmall,
+                                                                    fontWeight = FontWeight.Medium
+                                                                )
+                                                                Text(
+                                                                    text = cmd.subtitle,
+                                                                    style = MaterialTheme.typography.labelSmall,
+                                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                                )
+                                                            }
+                                                        }
+                                                        if (idx < filteredSlashCommands.lastIndex) {
+                                                            HorizontalDivider(
+                                                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = if (block.type == ContentBlockType.TEXT_BOX) {
@@ -401,8 +550,11 @@ fun RichContentBlockOverlay(
                                     if (block.type != ContentBlockType.TEXT_BOX) {
                                         TextButton(
                                             onClick = {
-                                                val normalized = AiClipboardNormalizer.normalize(draftRawText).markdown
-                                                draftRawText = normalized
+                                                val normalized = AiClipboardNormalizer.normalize(draftFieldValue.text).markdown
+                                                draftFieldValue = TextFieldValue(
+                                                    text = normalized,
+                                                    selection = TextRange(normalized.length)
+                                                )
                                                 onRawContentChange(normalized)
                                                 onNormalizeRawLatex()
                                             }
@@ -435,8 +587,11 @@ fun RichContentBlockOverlay(
                                     color = textColor.copy(alpha = 0.55f)
                                 )
                             } else {
+                                val textBoxInlines = remember(block.rawContent) {
+                                    MarkdownMathParser.parseInlines(block.rawContent)
+                                }
                                 InlineMarkdownText(
-                                    inlines = listOf(MarkdownInline.Text(block.rawContent)),
+                                    inlines = textBoxInlines,
                                     textColor = textColor,
                                     textColorArgb = textColorArgb,
                                     fontSizeSp = 14.5f,
@@ -444,7 +599,8 @@ fun RichContentBlockOverlay(
                                     smartLinksEnabled = smartLinksEnabled,
                                     onSmartLinkClick = { link ->
                                         SmartLinkIntentHelper.openSmartLink(context, link, onSmartLinkError)
-                                    }
+                                    },
+                                    onOpenWikiLink = onOpenWikiLink
                                 )
                             }
                         } else if (parsedBlocks.isEmpty()) {
@@ -462,7 +618,8 @@ fun RichContentBlockOverlay(
                                 widthBucketPt = dragWidthPt.roundToInt(),
                                 onToggleTaskCheckbox = onToggleTaskCheckbox,
                                 smartLinksEnabled = smartLinksEnabled,
-                                onSmartLinkError = onSmartLinkError
+                                onSmartLinkError = onSmartLinkError,
+                                onOpenWikiLink = onOpenWikiLink
                             )
                         }
                     }

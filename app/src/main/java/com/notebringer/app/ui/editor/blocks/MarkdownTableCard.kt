@@ -40,6 +40,7 @@ fun MarkdownTableCard(
     onOpenUrl: (String) -> Unit,
     smartLinksEnabled: Boolean = true,
     onSmartLinkClick: ((DetectedSmartLink) -> Unit)? = null,
+    onOpenWikiLink: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val colCount = table.headers.size
@@ -95,7 +96,8 @@ fun MarkdownTableCard(
                                     fontWeight = if (isHeader) FontWeight.Bold else FontWeight.Normal,
                                     onOpenUrl = onOpenUrl,
                                     smartLinksEnabled = smartLinksEnabled,
-                                    onSmartLinkClick = onSmartLinkClick
+                                    onSmartLinkClick = onSmartLinkClick,
+                                    onOpenWikiLink = onOpenWikiLink
                                 )
                             }
                         }

@@ -44,6 +44,7 @@ import com.notebringer.app.data.security.NoteLockManager
 import com.notebringer.app.data.security.NoteLockSessionStore
 import com.notebringer.app.domain.model.DateGroupMapper
 import com.notebringer.app.domain.model.LibraryFilter
+import com.notebringer.app.domain.model.NoteHierarchyTreeBuilder
 import com.notebringer.app.ui.editor.canvas.PaperTemplateRenderer
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -96,6 +97,7 @@ class LibraryViewModel @Inject constructor(
     private val sortOptionFlow = MutableStateFlow(NoteSortOption.GROUP_BY_DATE)
     private val isGridViewFlow = MutableStateFlow(true)
     private val expandedFolderIdsFlow = MutableStateFlow<Set<String>>(emptySet())
+    private val expandedNoteIdsFlow = MutableStateFlow<Set<String>>(emptySet())
 
     private val pdfImportProgressFlow = MutableStateFlow<PdfImportProgress?>(null)
     private val exportTargetFlow = MutableStateFlow<LibraryPdfExportTarget?>(null)
@@ -130,6 +132,13 @@ class LibraryViewModel @Inject constructor(
         Triple(tree, flat, expanded)
     }
 
+    private val notesHierarchyCombinedFlow = combine(
+        noteRepository.observeActiveNoteHierarchy().map { NoteHierarchyTreeBuilder.buildTree(it) },
+        expandedNoteIdsFlow
+    ) { noteTree, expandedNoteIds ->
+        noteTree to expandedNoteIds
+    }
+
     private val trashCombinedFlow = combine(
         noteRepository.observeTrashedNotes(),
         folderRepository.observeTrashedFolders()
@@ -159,9 +168,10 @@ class LibraryViewModel @Inject constructor(
     private val coreInputsFlow = combine(
         preferencesFlow,
         foldersCombinedFlow,
-        tagRepository.observeAllTags()
-    ) { prefs, folderTriple, tags ->
-        Triple(prefs, folderTriple, tags)
+        tagRepository.observeAllTags(),
+        notesHierarchyCombinedFlow
+    ) { prefs, folderTriple, tags, noteHierarchyPair ->
+        CoreLibraryInputs(prefs, folderTriple, tags, noteHierarchyPair)
     }
 
     private val backupStateFlow = combine(
@@ -180,8 +190,11 @@ class LibraryViewModel @Inject constructor(
         trashCombinedFlow,
         pdfOpsFlow,
         backupStateFlow
-    ) { (prefs, folderTriple, tags), notes, trashPair, pdfOps, backupState ->
-        val (tree, flatFolders, expandedIds) = folderTriple
+    ) { core, notes, trashPair, pdfOps, backupState ->
+        val prefs = core.prefs
+        val (tree, flatFolders, expandedIds) = core.folderTriple
+        val tags = core.tags
+        val (noteTree, expandedNoteIds) = core.noteHierarchyPair
         val (trashedNotes, trashedFolders) = trashPair
 
         val breadcrumb = if (prefs.filter is LibraryFilter.Folder) {
@@ -204,6 +217,8 @@ class LibraryViewModel @Inject constructor(
             folderTree = tree,
             flatFolders = flatFolders,
             expandedFolderIds = expandedIds,
+            noteHierarchyTree = noteTree,
+            expandedNoteIds = expandedNoteIds,
             activeBreadcrumb = breadcrumb,
             allTags = tags,
             notes = notes,
@@ -255,6 +270,12 @@ class LibraryViewModel @Inject constructor(
         }
     }
 
+    fun toggleNoteTreeExpanded(noteId: String) {
+        expandedNoteIdsFlow.update { current ->
+            if (noteId in current) current - noteId else current + noteId
+        }
+    }
+
     fun createNote(
         title: String,
         folderId: String?,
@@ -262,18 +283,27 @@ class LibraryViewModel @Inject constructor(
         pageSize: PageSize,
         template: PaperTemplate,
         paperTheme: PaperTheme,
+        parentNoteId: String? = null,
         onCreated: (NoteEntity) -> Unit
     ) {
         viewModelScope.launch {
-            val resolvedFolderId = folderId ?: (filterFlow.value as? LibraryFilter.Folder)?.folderId
+            val resolvedFolderId = folderId ?: if (parentNoteId == null) {
+                (filterFlow.value as? LibraryFilter.Folder)?.folderId
+            } else {
+                null
+            }
             val created = noteRepository.createNote(
                 title = title,
                 folderId = resolvedFolderId,
+                parentNoteId = parentNoteId,
                 pageMode = pageMode,
                 pageSize = pageSize,
                 template = template,
                 paperTheme = paperTheme
             )
+            if (parentNoteId != null) {
+                expandedNoteIdsFlow.update { it + parentNoteId }
+            }
             onCreated(created)
         }
     }
@@ -872,6 +902,13 @@ class LibraryViewModel @Inject constructor(
         }
         return chain.reversed()
     }
+
+    private data class CoreLibraryInputs(
+        val prefs: LibraryPreferences,
+        val folderTriple: Triple<List<com.notebringer.app.domain.model.FolderTreeNode>, List<FolderEntity>, Set<String>>,
+        val tags: List<com.notebringer.app.data.local.entity.TagEntity>,
+        val noteHierarchyPair: Pair<List<com.notebringer.app.domain.model.NoteTreeNode>, Set<String>>
+    )
 
     private data class LibraryPreferences(
         val filter: LibraryFilter,

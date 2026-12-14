@@ -1142,6 +1142,15 @@ class OffscreenBlockPdfRenderer @Inject constructor(
                         builder.setSpan(ForegroundColorSpan(palette.linkColorArgb), start, builder.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                     }
                 }
+
+                is MarkdownInline.WikiLink -> {
+                    val start = builder.length
+                    builder.append(node.targetTitle)
+                    if (builder.length > start) {
+                        builder.setSpan(UnderlineSpan(), start, builder.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                        builder.setSpan(ForegroundColorSpan(palette.linkColorArgb), start, builder.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    }
+                }
             }
         }
 
@@ -1211,6 +1220,7 @@ class OffscreenBlockPdfRenderer @Inject constructor(
                 is MarkdownInline.InlineCode -> append(node.code)
                 is MarkdownInline.InlineMath -> append(node.latex)
                 is MarkdownInline.Link -> append(inlineListToMeasureString(node.label))
+                is MarkdownInline.WikiLink -> append(node.targetTitle)
             }
         }
     }

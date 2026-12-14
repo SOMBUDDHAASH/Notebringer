@@ -21,6 +21,7 @@ import com.notebringer.app.data.local.storage.VaultStorageManager
 import com.notebringer.app.data.local.util.FtsQuerySanitizer
 import com.notebringer.app.data.pdf.PdfBackgroundRenderer
 import com.notebringer.app.domain.model.LibraryFilter
+import com.notebringer.app.domain.model.NoteHierarchyTreeBuilder
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import javax.inject.Inject
@@ -62,22 +63,37 @@ class NoteRepository @Inject constructor(
     fun observeNoteWithPages(noteId: String): Flow<NoteWithPages?> =
         noteDao.observeNoteWithPages(noteId)
 
+    fun observeActiveNoteHierarchy(): Flow<List<NoteEntity>> =
+        noteDao.observeActiveNoteHierarchy()
+
+    fun observeChildNotes(parentNoteId: String): Flow<List<NoteEntity>> =
+        noteDao.observeChildNotes(parentNoteId)
+
+    suspend fun getAllActiveNotes(): List<NoteEntity> =
+        noteDao.getAllActiveNotes()
+
+    suspend fun findActiveNoteByTitle(title: String): NoteEntity? =
+        noteDao.findActiveNoteByTitle(title)
+
     suspend fun createNote(
         title: String,
         folderId: String? = null,
+        parentNoteId: String? = null,
         pageMode: PageMode = PageMode.PAGED,
         pageSize: PageSize = PageSize.A4,
         template: PaperTemplate = PaperTemplate.BLANK,
         paperTheme: PaperTheme = PaperTheme.SYSTEM
     ): NoteEntity {
         val now = System.currentTimeMillis()
+        val resolvedFolderId = folderId ?: parentNoteId?.let { noteDao.getById(it)?.folderId }
         val noteId = newVaultId()
         val pageId = newVaultId()
         val layerId = newVaultId()
 
         val note = NoteEntity(
             id = noteId,
-            folderId = folderId,
+            folderId = resolvedFolderId,
+            parentNoteId = parentNoteId,
             title = title.trim().ifEmpty { "Untitled Note" },
             pageMode = pageMode,
             defaultPageSize = pageSize,
@@ -120,6 +136,15 @@ class NoteRepository @Inject constructor(
 
     suspend fun moveNoteToFolder(noteId: String, folderId: String?) {
         noteDao.moveToFolder(noteId, folderId, System.currentTimeMillis())
+    }
+
+    suspend fun setParentNote(noteId: String, parentNoteId: String?): Boolean {
+        val allById = noteDao.getAllActiveNotes().associateBy { it.id }
+        if (NoteHierarchyTreeBuilder.wouldCreateCycle(noteId, parentNoteId, allById)) {
+            return false
+        }
+        noteDao.setParentNote(noteId, parentNoteId, System.currentTimeMillis())
+        return true
     }
 
     suspend fun setPinned(noteId: String, pinned: Boolean) {

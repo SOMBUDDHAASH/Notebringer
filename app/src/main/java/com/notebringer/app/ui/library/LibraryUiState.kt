@@ -11,6 +11,7 @@ import com.notebringer.app.data.pdf.PdfImportProgress
 import com.notebringer.app.domain.model.FolderTreeNode
 import com.notebringer.app.domain.model.LibraryFilter
 import com.notebringer.app.domain.model.NoteDateSection
+import com.notebringer.app.domain.model.NoteTreeNode
 
 data class LibraryPdfExportTarget(
     val noteId: String,
@@ -28,6 +29,8 @@ data class LibraryUiState(
     val folderTree: List<FolderTreeNode> = emptyList(),
     val flatFolders: List<FolderEntity> = emptyList(),
     val expandedFolderIds: Set<String> = emptySet(),
+    val noteHierarchyTree: List<NoteTreeNode> = emptyList(),
+    val expandedNoteIds: Set<String> = emptySet(),
     val activeBreadcrumb: List<FolderEntity> = emptyList(),
     val allTags: List<TagEntity> = emptyList(),
     val notes: List<NoteWithTags> = emptyList(),

@@ -1,5 +1,6 @@
 package com.notebringer.app.ui.editor.components
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -9,20 +10,42 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material3.Badge
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.InputChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.notebringer.app.data.ink.StylusButtonAction
+import com.notebringer.app.data.local.entity.NoteAttributeEntity
+import com.notebringer.app.data.local.entity.NoteEntity
 import com.notebringer.app.data.local.entity.PageEntity
 import com.notebringer.app.data.local.entity.PageMode
 import com.notebringer.app.data.local.entity.PageSize
@@ -44,6 +67,11 @@ fun PageSettingsSheet(
     smartLinksEnabled: Boolean = true,
     stylusButtonAction: StylusButtonAction = StylusButtonAction.HOLD_TO_ERASE,
     activePage: PageEntity?,
+    attributes: List<NoteAttributeEntity> = emptyList(),
+    backlinks: List<NoteEntity> = emptyList(),
+    onUpsertAttribute: (key: String, value: String) -> Unit = { _, _ -> },
+    onDeleteAttribute: (attributeId: String) -> Unit = {},
+    onOpenBacklinkNote: (noteId: String) -> Unit = {},
     onTogglePageMode: () -> Unit,
     onUpdateDefaults: (PageSize, PaperTemplate, PaperTheme) -> Unit,
     onUpdateCurrentPageOverrides: (templateOverride: PaperTemplate?, themeOverride: PaperTheme?) -> Unit,
@@ -245,6 +273,143 @@ fun PageSettingsSheet(
                             },
                             label = { Text(theme.displayName) }
                         )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
+            HorizontalDivider()
+
+            // Custom Note Attributes (#key=value metadata indexed in FTS4 tags_cache)
+            var attrKey by remember { mutableStateOf("") }
+            var attrValue by remember { mutableStateOf("") }
+            Text("Custom Note Attributes", style = MaterialTheme.typography.titleMedium)
+            if (attributes.isNotEmpty()) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    attributes.forEach { attr ->
+                        InputChip(
+                            selected = false,
+                            onClick = {},
+                            label = { Text("${attr.attrKey} = ${attr.attrValue}") },
+                            trailingIcon = {
+                                Icon(
+                                    imageVector = Icons.Outlined.Close,
+                                    contentDescription = "Remove ${attr.attrKey}",
+                                    modifier = Modifier
+                                        .size(16.dp)
+                                        .clickable { onDeleteAttribute(attr.id) }
+                                )
+                            }
+                        )
+                    }
+                }
+            } else {
+                Text(
+                    text = "Add key-value properties (e.g. course = DSP, exam = Midsem) for instant search.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedTextField(
+                    value = attrKey,
+                    onValueChange = { attrKey = it },
+                    label = { Text("Key") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+                OutlinedTextField(
+                    value = attrValue,
+                    onValueChange = { attrValue = it },
+                    label = { Text("Value") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+                FilledTonalButton(
+                    enabled = attrKey.isNotBlank() && attrValue.isNotBlank(),
+                    onClick = {
+                        onUpsertAttribute(attrKey.trim(), attrValue.trim())
+                        attrKey = ""
+                        attrValue = ""
+                    }
+                ) {
+                    Text("Add")
+                }
+            }
+
+            HorizontalDivider()
+
+            // Collapsible Backlinks section
+            var backlinksExpanded by remember { mutableStateOf(backlinks.isNotEmpty()) }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { backlinksExpanded = !backlinksExpanded }
+                    .padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text("Backlinks", style = MaterialTheme.typography.titleMedium)
+                    Badge { Text(backlinks.size.toString()) }
+                }
+                Icon(
+                    imageVector = if (backlinksExpanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                    contentDescription = if (backlinksExpanded) "Collapse backlinks" else "Expand backlinks"
+                )
+            }
+            if (backlinksExpanded) {
+                if (backlinks.isEmpty()) {
+                    Text(
+                        text = "No notes link here yet. Reference this note with [[Title]] in another note.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        backlinks.forEach { srcNote ->
+                            Surface(
+                                shape = MaterialTheme.shapes.small,
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                onClick = { onOpenBacklinkNote(srcNote.id) }
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Description,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                    Text(
+                                        text = srcNote.title.ifBlank { "Untitled Note" },
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    TextButton(onClick = { onOpenBacklinkNote(srcNote.id) }) {
+                                        Text("Open")
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }

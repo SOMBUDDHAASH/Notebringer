@@ -86,8 +86,10 @@ import com.notebringer.app.data.local.entity.PageEntity
 import com.notebringer.app.data.local.entity.PageMode
 import com.notebringer.app.data.local.entity.PaperTemplate
 import com.notebringer.app.data.local.entity.PaperTheme
+import com.notebringer.app.data.markdown.ActiveSlashQuery
 import com.notebringer.app.data.markdown.AiClipboardNormalizer
 import com.notebringer.app.data.pdf.PdfBackgroundRenderer
+import com.notebringer.app.ui.editor.PendingBlockTextReplacement
 import com.notebringer.app.ui.editor.blocks.RichContentBlockOverlay
 import com.notebringer.app.ui.editor.viewport.ViewportTransform
 import kotlinx.coroutines.launch
@@ -113,6 +115,10 @@ fun InkPageCanvas(
     stylusButtonAction: StylusButtonAction = StylusButtonAction.HOLD_TO_ERASE,
     smartLinksEnabled: Boolean = true,
     onSmartLinkError: (String) -> Unit = {},
+    pendingBlockTextReplacement: PendingBlockTextReplacement? = null,
+    onConsumePendingTextReplacement: (String) -> Unit = {},
+    onOpenWikiLink: (String) -> Unit = {},
+    onRequestSlashLinkPicker: (pageId: String, blockId: String, query: ActiveSlashQuery) -> Unit = { _, _, _ -> },
     lassoPageId: String? = null,
     selectedStrokeIds: Set<String> = emptySet(),
     selectionBoundsPt: Bounds2D? = null,
@@ -880,6 +886,10 @@ fun InkPageCanvas(
                         blocksTakePriority = blocksTakePriority,
                         smartLinksEnabled = smartLinksEnabled,
                         onSmartLinkError = onSmartLinkError,
+                        pendingBlockTextReplacement = pendingBlockTextReplacement,
+                        onConsumePendingTextReplacement = onConsumePendingTextReplacement,
+                        onOpenWikiLink = onOpenWikiLink,
+                        onRequestSlashLinkPicker = onRequestSlashLinkPicker,
                         blockRootBounds = blockRootBounds,
                         onSelectBlock = onSelectBlock,
                         onToggleBlockEditRaw = onToggleBlockEditRaw,
@@ -1074,6 +1084,10 @@ private fun PageLayerBox(
     blocksTakePriority: Boolean,
     smartLinksEnabled: Boolean,
     onSmartLinkError: (String) -> Unit,
+    pendingBlockTextReplacement: PendingBlockTextReplacement?,
+    onConsumePendingTextReplacement: (String) -> Unit,
+    onOpenWikiLink: (String) -> Unit,
+    onRequestSlashLinkPicker: (pageId: String, blockId: String, query: ActiveSlashQuery) -> Unit,
     blockRootBounds: MutableMap<String, Rect>,
     onSelectBlock: (String?) -> Unit,
     onToggleBlockEditRaw: (pageId: String, blockId: String) -> Unit,
@@ -1212,6 +1226,10 @@ private fun PageLayerBox(
                             isInteractive = blocksTakePriority,
                             smartLinksEnabled = smartLinksEnabled,
                             onSmartLinkError = onSmartLinkError,
+                            pendingBlockTextReplacement = pendingBlockTextReplacement,
+                            onConsumePendingTextReplacement = onConsumePendingTextReplacement,
+                            onOpenWikiLink = onOpenWikiLink,
+                            onRequestSlashLinkPicker = onRequestSlashLinkPicker,
                             blockRootBounds = blockRootBounds,
                             onSelectBlock = onSelectBlock,
                             onToggleBlockEditRaw = onToggleBlockEditRaw,
@@ -1242,6 +1260,10 @@ private fun PageLayerBox(
                             isInteractive = blocksTakePriority,
                             smartLinksEnabled = smartLinksEnabled,
                             onSmartLinkError = onSmartLinkError,
+                            pendingBlockTextReplacement = pendingBlockTextReplacement,
+                            onConsumePendingTextReplacement = onConsumePendingTextReplacement,
+                            onOpenWikiLink = onOpenWikiLink,
+                            onRequestSlashLinkPicker = onRequestSlashLinkPicker,
                             blockRootBounds = blockRootBounds,
                             onSelectBlock = onSelectBlock,
                             onToggleBlockEditRaw = onToggleBlockEditRaw,
@@ -1362,6 +1384,10 @@ private fun PageBlockItem(
     isInteractive: Boolean,
     smartLinksEnabled: Boolean,
     onSmartLinkError: (String) -> Unit,
+    pendingBlockTextReplacement: PendingBlockTextReplacement?,
+    onConsumePendingTextReplacement: (String) -> Unit,
+    onOpenWikiLink: (String) -> Unit,
+    onRequestSlashLinkPicker: (pageId: String, blockId: String, query: ActiveSlashQuery) -> Unit,
     blockRootBounds: MutableMap<String, Rect>,
     onSelectBlock: (String?) -> Unit,
     onToggleBlockEditRaw: (pageId: String, blockId: String) -> Unit,
@@ -1392,6 +1418,10 @@ private fun PageBlockItem(
         isInteractive = isInteractive,
         smartLinksEnabled = smartLinksEnabled,
         onSmartLinkError = onSmartLinkError,
+        pendingTextReplacement = pendingBlockTextReplacement?.takeIf { it.blockId == block.id },
+        onConsumePendingTextReplacement = { onConsumePendingTextReplacement(block.id) },
+        onOpenWikiLink = onOpenWikiLink,
+        onRequestSlashLinkPicker = { query -> onRequestSlashLinkPicker(metric.page.id, block.id, query) },
         onSelect = { onSelectBlock(block.id) },
         onToggleEditRaw = { onToggleBlockEditRaw(metric.page.id, block.id) },
         onRawContentChange = { raw -> onUpdateBlockRawContent(metric.page.id, block.id, raw) },

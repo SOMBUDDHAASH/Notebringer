@@ -21,7 +21,7 @@ data class VaultBackupManifest(
 
     companion object {
         const val CURRENT_FORMAT_VERSION = 1
-        const val CURRENT_SCHEMA_VERSION = 1
+        const val CURRENT_SCHEMA_VERSION = 2
 
         private val json = Json {
             prettyPrint = true

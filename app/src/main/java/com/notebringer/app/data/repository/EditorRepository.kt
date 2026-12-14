@@ -10,9 +10,14 @@ import com.notebringer.app.data.ink.ThumbnailGenerator
 import com.notebringer.app.data.local.NotebringerDatabase
 import com.notebringer.app.data.local.dao.ContentBlockDao
 import com.notebringer.app.data.local.dao.NoteDao
+import com.notebringer.app.data.local.dao.NoteLinkDao
+import com.notebringer.app.data.local.dao.NoteRevisionDao
 import com.notebringer.app.data.local.dao.PageDao
 import com.notebringer.app.data.local.dao.StrokeLayerDao
 import com.notebringer.app.data.local.entity.ContentBlockEntity
+import com.notebringer.app.data.local.entity.NoteEntity
+import com.notebringer.app.data.local.entity.NoteLinkEntity
+import com.notebringer.app.data.local.entity.NoteRevisionEntity
 import com.notebringer.app.data.local.entity.NoteWithPages
 import com.notebringer.app.data.local.entity.PageEntity
 import com.notebringer.app.data.local.entity.PageMode
@@ -23,9 +28,12 @@ import com.notebringer.app.data.local.entity.StrokeLayerEntity
 import com.notebringer.app.data.local.entity.newVaultId
 import com.notebringer.app.data.local.storage.VaultStorageManager
 import com.notebringer.app.data.markdown.AiClipboardNormalizer
+import com.notebringer.app.data.markdown.MarkdownMathParser
 import com.notebringer.app.data.pdf.NoteExportSnapshot
 import com.notebringer.app.data.pdf.PageExportSnapshot
 import com.notebringer.app.data.pdf.PdfBackgroundRenderer
+import com.notebringer.app.data.pkm.RevisionHistoryPolicy
+import com.notebringer.app.data.pkm.RevisionSnapshotCodec
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -35,8 +43,8 @@ import javax.inject.Singleton
 
 /**
  * Coordinates note/page Room transactions, `.ink` layer serialization, content block persistence,
- * FTS4 plain-text cache synchronization, page duplication/deletion, LRU-bounded stroke caching,
- * and thumbnail generation.
+ * FTS4 plain-text cache synchronization, wiki-link graph sync, lightweight text revisions,
+ * page duplication/deletion, LRU-bounded stroke caching, and thumbnail generation.
  */
 @Singleton
 class EditorRepository @Inject constructor(
@@ -45,6 +53,8 @@ class EditorRepository @Inject constructor(
     private val pageDao: PageDao,
     private val strokeLayerDao: StrokeLayerDao,
     private val contentBlockDao: ContentBlockDao,
+    private val noteLinkDao: NoteLinkDao,
+    private val noteRevisionDao: NoteRevisionDao,
     private val vaultStorageManager: VaultStorageManager,
     private val inkFileCodec: InkFileCodec,
     private val thumbnailGenerator: ThumbnailGenerator,
@@ -307,9 +317,11 @@ class EditorRepository @Inject constructor(
         if (pageCount <= 1) return false
 
         val relativePaths = strokeLayerDao.getFilePathsForPage(pageId)
+        val now = System.currentTimeMillis()
         database.withTransaction {
             pageDao.deletePageAndCompact(pageId)
-            syncPlainTextCacheInternal(noteId, System.currentTimeMillis())
+            syncPlainTextCacheInternal(noteId, now)
+            syncOutgoingWikiLinksInternal(noteId, now)
         }
         strokeCache.remove(pageId)
 
@@ -335,7 +347,106 @@ class EditorRepository @Inject constructor(
             upserts.forEach { contentBlockDao.upsert(it) }
             deletes.forEach { contentBlockDao.deleteById(it) }
             syncPlainTextCacheInternal(noteId, now)
+            syncOutgoingWikiLinksInternal(noteId, now)
         }
+    }
+
+    fun observeBacklinks(targetNoteId: String): Flow<List<NoteEntity>> =
+        noteLinkDao.observeBacklinks(targetNoteId)
+
+    fun observeRevisions(noteId: String): Flow<List<NoteRevisionEntity>> =
+        noteRevisionDao.observeRevisionsForNote(noteId)
+
+    suspend fun linkNotesDirectly(sourceNoteId: String, targetNoteId: String) {
+        if (sourceNoteId == targetNoteId) return
+        noteLinkDao.insertLinks(
+            listOf(
+                NoteLinkEntity(
+                    sourceNoteId = sourceNoteId,
+                    targetNoteId = targetNoteId,
+                    createdAt = System.currentTimeMillis()
+                )
+            )
+        )
+    }
+
+    suspend fun maybeCaptureTextRevision(noteId: String, force: Boolean = false) {
+        val note = noteDao.getById(noteId) ?: return
+        val blocks = contentBlockDao.getAllBlocksForNote(noteId)
+        val snapshotJson = RevisionSnapshotCodec.encodeTextBlocks(blocks)
+        val now = System.currentTimeMillis()
+        val latest = noteRevisionDao.getLatestRevision(noteId)
+        val shouldCapture = if (force) {
+            latest == null ||
+                latest.title.trim() != note.title.trim() ||
+                latest.blocksSnapshotJson != snapshotJson
+        } else {
+            RevisionHistoryPolicy.shouldCaptureAutoRevision(
+                latestRevision = latest,
+                currentTitle = note.title,
+                currentSnapshotJson = snapshotJson,
+                nowEpochMs = now
+            )
+        }
+        if (!shouldCapture) return
+
+        database.withTransaction {
+            noteRevisionDao.insert(
+                NoteRevisionEntity(
+                    id = newVaultId(),
+                    noteId = noteId,
+                    title = note.title,
+                    blocksSnapshotJson = snapshotJson,
+                    createdAt = now
+                )
+            )
+            noteRevisionDao.pruneOldRevisions(noteId, RevisionHistoryPolicy.MAX_REVISIONS_PER_NOTE)
+        }
+    }
+
+    suspend fun restoreTextRevision(noteId: String, revisionId: String): List<ContentBlockEntity>? {
+        val revision = noteRevisionDao.getById(revisionId) ?: return null
+        if (revision.noteId != noteId) return null
+        val pages = pageDao.getPagesForNote(noteId)
+        val fallbackPageId = pages.firstOrNull()?.id ?: return null
+        val validPageIds = pages.mapTo(HashSet()) { it.id }
+
+        // Save current state first if it differs so accidental restores can always be reversed
+        maybeCaptureTextRevision(noteId = noteId, force = true)
+
+        val now = System.currentTimeMillis()
+        val decodedSnapshots = RevisionSnapshotCodec.decodeTextBlocks(revision.blocksSnapshotJson)
+        val restoredBlocks = decodedSnapshots.map { snap ->
+            ContentBlockEntity(
+                id = snap.id,
+                pageId = if (snap.pageId in validPageIds) snap.pageId else fallbackPageId,
+                noteId = noteId,
+                type = snap.type,
+                placement = snap.placement,
+                xPt = snap.xPt,
+                yPt = snap.yPt,
+                widthPt = snap.widthPt,
+                heightPt = snap.heightPt,
+                rotationDeg = snap.rotationDeg,
+                zIndex = snap.zIndex,
+                rawContent = snap.rawContent,
+                isEditingRaw = false,
+                sourceApp = snap.sourceApp,
+                createdAt = now,
+                updatedAt = now
+            )
+        }
+
+        database.withTransaction {
+            if (revision.title.isNotBlank()) {
+                noteDao.rename(noteId, revision.title.trim(), now)
+            }
+            contentBlockDao.deleteTextAndMarkdownBlocksForNote(noteId)
+            restoredBlocks.forEach { contentBlockDao.upsert(it) }
+            syncPlainTextCacheInternal(noteId, now)
+            syncOutgoingWikiLinksInternal(noteId, now)
+        }
+        return contentBlockDao.getAllBlocksForNote(noteId)
     }
 
     private suspend fun syncPlainTextCacheInternal(noteId: String, now: Long) {
@@ -344,6 +455,32 @@ class EditorRepository @Inject constructor(
             AiClipboardNormalizer.toSearchablePlainText(it)
         }.trim()
         noteDao.updatePlainTextCache(noteId, combined, now)
+    }
+
+    private suspend fun syncOutgoingWikiLinksInternal(noteId: String, now: Long) {
+        val rawSegments = contentBlockDao.getAllRawTextForNote(noteId)
+        val targetTitles = rawSegments
+            .flatMap { MarkdownMathParser.extractWikiLinkTargets(it) }
+            .distinctBy { it.lowercase() }
+
+        noteLinkDao.deleteOutgoingLinks(noteId)
+        if (targetTitles.isEmpty()) return
+
+        val links = targetTitles.mapNotNull { title ->
+            val target = noteDao.findActiveNoteByTitle(title)
+            if (target != null && target.id != noteId) {
+                NoteLinkEntity(
+                    sourceNoteId = noteId,
+                    targetNoteId = target.id,
+                    createdAt = now
+                )
+            } else {
+                null
+            }
+        }
+        if (links.isNotEmpty()) {
+            noteLinkDao.insertLinks(links)
+        }
     }
 
     suspend fun clearPageStrokes(noteId: String, pageId: String) {

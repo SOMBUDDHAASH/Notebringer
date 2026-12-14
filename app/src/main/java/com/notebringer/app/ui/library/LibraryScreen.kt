@@ -81,6 +81,7 @@ import androidx.fragment.app.FragmentActivity
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.notebringer.app.data.local.entity.FolderEntity
+import com.notebringer.app.data.local.entity.NoteEntity
 import com.notebringer.app.data.local.entity.NoteSortOption
 import com.notebringer.app.data.local.entity.NoteWithTags
 import com.notebringer.app.data.pdf.ExportPdfOptions
@@ -187,6 +188,7 @@ fun LibraryScreen(
     }
 
     var showCreateNoteDialog by remember { mutableStateOf(false) }
+    var createSubNoteParent by remember { mutableStateOf<NoteEntity?>(null) }
     var createFolderParentId by remember { mutableStateOf<String?>(null) }
     var showCreateFolderDialog by remember { mutableStateOf(false) }
     var editingFolder by remember { mutableStateOf<FolderEntity?>(null) }
@@ -204,6 +206,8 @@ fun LibraryScreen(
                 activeFilter = uiState.filter,
                 folderTree = uiState.folderTree,
                 expandedFolderIds = uiState.expandedFolderIds,
+                noteHierarchyTree = uiState.noteHierarchyTree,
+                expandedNoteIds = uiState.expandedNoteIds,
                 trashCount = uiState.trashCount,
                 onSelectFilter = { filter ->
                     viewModel.selectFilter(filter)
@@ -212,6 +216,19 @@ fun LibraryScreen(
                     }
                 },
                 onToggleFolderExpanded = viewModel::toggleFolderExpanded,
+                onToggleNoteExpanded = viewModel::toggleNoteTreeExpanded,
+                onOpenNoteFromTree = { noteId ->
+                    if (!usePersistentSidebar) {
+                        coroutineScope.launch { drawerState.close() }
+                    }
+                    onOpenNote(noteId)
+                },
+                onCreateSubNoteFromTree = { parentNote ->
+                    if (!usePersistentSidebar) {
+                        coroutineScope.launch { drawerState.close() }
+                    }
+                    createSubNoteParent = parentNote
+                },
                 onCreateFolder = { parentId ->
                     createFolderParentId = parentId
                     showCreateFolderDialog = true
@@ -268,6 +285,7 @@ fun LibraryScreen(
                         )
                     }
                 },
+                onCreateSubNote = { item -> createSubNoteParent = item.note },
                 onMoveNote = { movingNote = it },
                 onManageNoteTags = { taggingNoteId = it.note.id },
                 onExportNote = { item -> viewModel.requestExportPdf(item.note.id, systemDark) },
@@ -298,14 +316,33 @@ fun LibraryScreen(
         }
     }
 
-    if (showCreateNoteDialog) {
-        val currentFolderId = (uiState.filter as? LibraryFilter.Folder)?.folderId
+    if (showCreateNoteDialog || createSubNoteParent != null) {
+        val subNoteParent = createSubNoteParent
+        val currentFolderId = subNoteParent?.folderId
+            ?: (uiState.filter as? LibraryFilter.Folder)?.folderId
         CreateNoteDialog(
             initialFolderId = currentFolderId,
-            onDismiss = { showCreateNoteDialog = false },
+            dialogTitle = if (subNoteParent != null) {
+                "New Sub-Note in ${subNoteParent.title}"
+            } else {
+                "New Note"
+            },
+            onDismiss = {
+                showCreateNoteDialog = false
+                createSubNoteParent = null
+            },
             onConfirm = { title, folderId, mode, size, template, theme ->
                 showCreateNoteDialog = false
-                viewModel.createNote(title, folderId, mode, size, template, theme) { created ->
+                createSubNoteParent = null
+                viewModel.createNote(
+                    title = title,
+                    folderId = folderId,
+                    pageMode = mode,
+                    pageSize = size,
+                    template = template,
+                    paperTheme = theme,
+                    parentNoteId = subNoteParent?.id
+                ) { created ->
                     onOpenNote(created.id)
                 }
             }
@@ -543,6 +580,7 @@ private fun LibraryMainPane(
     onTogglePin: (NoteWithTags) -> Unit,
     onToggleFavorite: (NoteWithTags) -> Unit,
     onToggleLock: (NoteWithTags) -> Unit,
+    onCreateSubNote: (NoteWithTags) -> Unit,
     onMoveNote: (NoteWithTags) -> Unit,
     onManageNoteTags: (NoteWithTags) -> Unit,
     onExportNote: (NoteWithTags) -> Unit,
@@ -737,6 +775,7 @@ private fun LibraryMainPane(
                                     onTogglePin = { onTogglePin(item) },
                                     onToggleFavorite = { onToggleFavorite(item) },
                                     onToggleLock = { onToggleLock(item) },
+                                    onCreateSubNote = { onCreateSubNote(item) },
                                     onMoveToFolder = { onMoveNote(item) },
                                     onManageTags = { onManageNoteTags(item) },
                                     onExportToPdf = { onExportNote(item) },
@@ -754,6 +793,7 @@ private fun LibraryMainPane(
                                 onTogglePin = { onTogglePin(item) },
                                 onToggleFavorite = { onToggleFavorite(item) },
                                 onToggleLock = { onToggleLock(item) },
+                                onCreateSubNote = { onCreateSubNote(item) },
                                 onMoveToFolder = { onMoveNote(item) },
                                 onManageTags = { onManageNoteTags(item) },
                                 onExportToPdf = { onExportNote(item) },
@@ -782,6 +822,7 @@ private fun LibraryMainPane(
                                     onTogglePin = { onTogglePin(item) },
                                     onToggleFavorite = { onToggleFavorite(item) },
                                     onToggleLock = { onToggleLock(item) },
+                                    onCreateSubNote = { onCreateSubNote(item) },
                                     onMoveToFolder = { onMoveNote(item) },
                                     onManageTags = { onManageNoteTags(item) },
                                     onExportToPdf = { onExportNote(item) },
@@ -799,6 +840,7 @@ private fun LibraryMainPane(
                                 onTogglePin = { onTogglePin(item) },
                                 onToggleFavorite = { onToggleFavorite(item) },
                                 onToggleLock = { onToggleLock(item) },
+                                onCreateSubNote = { onCreateSubNote(item) },
                                 onMoveToFolder = { onMoveNote(item) },
                                 onManageTags = { onManageNoteTags(item) },
                                 onExportToPdf = { onExportNote(item) },

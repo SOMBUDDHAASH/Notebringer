@@ -18,6 +18,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Description
@@ -27,6 +28,7 @@ import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.FolderOff
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.StarOutline
+import androidx.compose.material.icons.outlined.SubdirectoryArrowRight
 import androidx.compose.material3.Badge
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -52,17 +54,24 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.notebringer.app.data.local.entity.FolderEntity
+import com.notebringer.app.data.local.entity.NoteEntity
 import com.notebringer.app.domain.model.FolderTreeNode
 import com.notebringer.app.domain.model.LibraryFilter
+import com.notebringer.app.domain.model.NoteTreeNode
 
 @Composable
 fun FolderSidebar(
     activeFilter: LibraryFilter,
     folderTree: List<FolderTreeNode>,
     expandedFolderIds: Set<String>,
+    noteHierarchyTree: List<NoteTreeNode> = emptyList(),
+    expandedNoteIds: Set<String> = emptySet(),
     trashCount: Int,
     onSelectFilter: (LibraryFilter) -> Unit,
     onToggleFolderExpanded: (String) -> Unit,
+    onToggleNoteExpanded: (String) -> Unit = {},
+    onOpenNoteFromTree: (String) -> Unit = {},
+    onCreateSubNoteFromTree: (NoteEntity) -> Unit = {},
     onCreateFolder: (parentId: String?) -> Unit,
     onRenameFolder: (FolderEntity) -> Unit,
     onMoveFolder: (FolderEntity) -> Unit,
@@ -72,6 +81,9 @@ fun FolderSidebar(
 ) {
     val visibleNodes = remember(folderTree, expandedFolderIds) {
         flattenVisibleTree(folderTree, expandedFolderIds)
+    }
+    val visibleNoteNodes = remember(noteHierarchyTree, expandedNoteIds) {
+        flattenVisibleNoteTree(noteHierarchyTree, expandedNoteIds)
     }
 
     Surface(
@@ -160,6 +172,27 @@ fun FolderSidebar(
                             onRename = { onRenameFolder(node.folder) },
                             onMove = { onMoveFolder(node.folder) },
                             onMoveToTrash = { onTrashFolder(node.folder) }
+                        )
+                    }
+                }
+
+                if (visibleNoteNodes.isNotEmpty()) {
+                    item(key = "note_tree_header") {
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+                        Text(
+                            text = "NOTE TREE",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                        )
+                    }
+                    items(visibleNoteNodes, key = { "note_tree_${it.note.id}" }) { node ->
+                        NoteHierarchyRow(
+                            node = node,
+                            isExpanded = node.note.id in expandedNoteIds,
+                            onToggleExpand = { onToggleNoteExpanded(node.note.id) },
+                            onOpen = { onOpenNoteFromTree(node.note.id) },
+                            onCreateSubNote = { onCreateSubNoteFromTree(node.note) }
                         )
                     }
                 }
@@ -334,6 +367,78 @@ private fun FolderTreeRow(
             }
         }
     }
+}
+
+@Composable
+private fun NoteHierarchyRow(
+    node: NoteTreeNode,
+    isExpanded: Boolean,
+    onToggleExpand: () -> Unit,
+    onOpen: () -> Unit,
+    onCreateSubNote: () -> Unit
+) {
+    val indentDp = (node.depth.coerceAtMost(6) * 14).dp
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onOpen)
+            .padding(start = 6.dp + indentDp, end = 4.dp, top = 3.dp, bottom = 3.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (node.children.isNotEmpty()) {
+            IconButton(
+                onClick = onToggleExpand,
+                modifier = Modifier.size(26.dp)
+            ) {
+                Icon(
+                    imageVector = if (isExpanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                    contentDescription = if (isExpanded) "Collapse sub-notes" else "Expand sub-notes",
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        } else {
+            Spacer(modifier = Modifier.width(26.dp))
+        }
+        Icon(
+            imageVector = if (node.depth > 0) Icons.Outlined.SubdirectoryArrowRight else Icons.Outlined.Description,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(16.dp)
+        )
+        Spacer(modifier = Modifier.width(6.dp))
+        Text(
+            text = node.note.title.ifBlank { "Untitled" },
+            style = MaterialTheme.typography.bodySmall,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+        IconButton(
+            onClick = onCreateSubNote,
+            modifier = Modifier.size(26.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.Add,
+                contentDescription = "Add sub-note",
+                modifier = Modifier.size(15.dp)
+            )
+        }
+    }
+}
+
+private fun flattenVisibleNoteTree(
+    nodes: List<NoteTreeNode>,
+    expandedIds: Set<String>
+): List<NoteTreeNode> = buildList {
+    fun visit(list: List<NoteTreeNode>) {
+        for (node in list) {
+            add(node)
+            if (node.note.id in expandedIds && node.children.isNotEmpty()) {
+                visit(node.children)
+            }
+        }
+    }
+    visit(nodes)
 }
 
 private fun flattenVisibleTree(

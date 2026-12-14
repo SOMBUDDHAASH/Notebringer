@@ -72,6 +72,16 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import com.notebringer.app.data.local.entity.NoteAttributeEntity
+import com.notebringer.app.data.local.entity.NoteEntity
+import com.notebringer.app.data.local.entity.NoteRevisionEntity
+import com.notebringer.app.data.markdown.ActiveSlashQuery
+import com.notebringer.app.data.markdown.SlashCommandEngine
+import com.notebringer.app.data.markdown.SlashCommandId
+import com.notebringer.app.data.repository.NoteRepository
+import com.notebringer.app.data.repository.TagRepository
+import com.notebringer.app.domain.model.NoteHierarchyTreeBuilder
+import java.time.LocalDate
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
@@ -88,6 +98,8 @@ import kotlin.math.max
 class EditorViewModel @Inject constructor(
     savedStateHandle: SavedStateHandle,
     private val editorRepository: EditorRepository,
+    private val noteRepository: NoteRepository,
+    private val tagRepository: TagRepository,
     private val brushPresetStore: BrushPresetStore,
     private val thumbnailGenerator: ThumbnailGenerator,
     private val pdfBackgroundRenderer: PdfBackgroundRenderer,
@@ -199,6 +211,35 @@ class EditorViewModel @Inject constructor(
             launch {
                 editorRepository.observeNoteWithPages(noteId).collectLatest { noteWithPages ->
                     handleNoteWithPagesLoaded(noteWithPages)
+                }
+            }
+            launch {
+                noteRepository.observeActiveNoteHierarchy().collectLatest { allNotes ->
+                    val byId = allNotes.associateBy { it.id }
+                    val breadcrumb = NoteHierarchyTreeBuilder.getAncestors(noteId, byId)
+                    val children = allNotes.filter { it.parentNoteId == noteId }
+                    _uiState.update {
+                        it.copy(
+                            parentBreadcrumb = breadcrumb,
+                            childNotes = children,
+                            allActiveNotes = allNotes
+                        )
+                    }
+                }
+            }
+            launch {
+                editorRepository.observeBacklinks(noteId).collectLatest { links ->
+                    _uiState.update { it.copy(backlinks = links) }
+                }
+            }
+            launch {
+                editorRepository.observeRevisions(noteId).collectLatest { revisions ->
+                    _uiState.update { it.copy(revisions = revisions) }
+                }
+            }
+            launch {
+                tagRepository.observeAttributesForNote(noteId).collectLatest { attrs ->
+                    _uiState.update { it.copy(attributes = attrs) }
                 }
             }
         }
@@ -790,6 +831,199 @@ class EditorViewModel @Inject constructor(
             updatedAt = System.currentTimeMillis()
         )
         applyUpdatedBlock(pageId, updatedBlock)
+    }
+
+    // -------------------------------------------------------------------------
+    // Phase 7: Wiki Links, Sub-Notes, Slash Links, Revisions & Attributes
+    // -------------------------------------------------------------------------
+
+    fun onWikiLinkClicked(targetTitle: String) {
+        val cleaned = targetTitle.trim()
+        if (cleaned.isEmpty()) return
+        viewModelScope.launch {
+            flushPendingSaves()
+            val targetNote = noteRepository.findActiveNoteByTitle(cleaned)
+            if (targetNote != null) {
+                if (targetNote.id == noteId) {
+                    postStatusMessage("Already viewing \"$cleaned\"")
+                } else {
+                    _uiState.update { it.copy(navigateToNoteRequest = targetNote.id) }
+                }
+            } else {
+                _uiState.update { it.copy(pendingMissingWikiLinkTitle = cleaned) }
+            }
+        }
+    }
+
+    fun dismissMissingWikiLinkDialog() {
+        _uiState.update { it.copy(pendingMissingWikiLinkTitle = null) }
+    }
+
+    fun confirmCreateAndOpenMissingWikiLink() {
+        val missingTitle = _uiState.value.pendingMissingWikiLinkTitle ?: return
+        val parentNote = _uiState.value.note
+        viewModelScope.launch {
+            val created = noteRepository.createNote(
+                title = missingTitle,
+                folderId = parentNote?.folderId,
+                pageMode = parentNote?.pageMode ?: PageMode.PAGED,
+                pageSize = parentNote?.defaultPageSize ?: PageSize.A4,
+                template = parentNote?.defaultTemplate ?: PaperTemplate.BLANK,
+                paperTheme = parentNote?.paperTheme ?: PaperTheme.SYSTEM
+            )
+            editorRepository.linkNotesDirectly(sourceNoteId = noteId, targetNoteId = created.id)
+            _uiState.update {
+                it.copy(
+                    pendingMissingWikiLinkTitle = null,
+                    navigateToNoteRequest = created.id
+                )
+            }
+        }
+    }
+
+    fun openNoteViaNavigation(targetNoteId: String) {
+        if (targetNoteId == noteId) return
+        flushPendingSaves()
+        _uiState.update {
+            it.copy(
+                showPageSettingsSheet = false,
+                navigateToNoteRequest = targetNoteId
+            )
+        }
+    }
+
+    fun consumeNavigateToNoteRequest() {
+        _uiState.update { it.copy(navigateToNoteRequest = null) }
+    }
+
+    fun createChildSubNote(rawTitle: String) {
+        val currentNote = _uiState.value.note ?: return
+        val title = rawTitle.trim().ifEmpty { "Sub-note" }
+        flushPendingSaves()
+        viewModelScope.launch {
+            val created = noteRepository.createNote(
+                title = title,
+                folderId = currentNote.folderId,
+                parentNoteId = noteId,
+                pageMode = currentNote.pageMode,
+                pageSize = currentNote.defaultPageSize,
+                template = currentNote.defaultTemplate,
+                paperTheme = currentNote.paperTheme
+            )
+            _uiState.update { it.copy(navigateToNoteRequest = created.id) }
+        }
+    }
+
+    fun setParentNote(parentNoteId: String?) {
+        viewModelScope.launch {
+            val ok = noteRepository.setParentNote(noteId, parentNoteId)
+            if (!ok) {
+                postStatusMessage("Cannot nest a note under itself or one of its descendants")
+            }
+        }
+    }
+
+    fun requestSlashLinkPicker(pageId: String, blockId: String, query: ActiveSlashQuery) {
+        _uiState.update {
+            it.copy(
+                pendingSlashLinkRequest = PendingSlashLinkRequest(
+                    pageId = pageId,
+                    blockId = blockId,
+                    startIndex = query.startIndex,
+                    endIndex = query.endIndex,
+                    query = query.query
+                )
+            )
+        }
+    }
+
+    fun dismissSlashLinkPicker() {
+        _uiState.update { it.copy(pendingSlashLinkRequest = null) }
+    }
+
+    fun completeSlashLinkSelection(targetTitle: String) {
+        val req = _uiState.value.pendingSlashLinkRequest ?: return
+        val cleaned = targetTitle.trim()
+        if (cleaned.isEmpty()) {
+            dismissSlashLinkPicker()
+            return
+        }
+        val block = _uiState.value.blocksByPage[req.pageId]?.firstOrNull { it.id == req.blockId }
+        if (block == null) {
+            dismissSlashLinkPicker()
+            return
+        }
+        val replacement = SlashCommandEngine.applyCommand(
+            text = block.rawContent,
+            activeQuery = ActiveSlashQuery(req.startIndex, req.endIndex, req.query),
+            commandId = SlashCommandId.LINK,
+            todayIsoDate = LocalDate.now().toString(),
+            wikiTargetTitle = cleaned
+        )
+        updateBlockRawContent(req.pageId, req.blockId, replacement.newText)
+        _uiState.update {
+            it.copy(
+                pendingSlashLinkRequest = null,
+                pendingBlockTextReplacement = PendingBlockTextReplacement(
+                    blockId = req.blockId,
+                    newText = replacement.newText,
+                    newCursorIndex = replacement.newCursorIndex
+                )
+            )
+        }
+    }
+
+    fun consumeBlockTextReplacement(blockId: String) {
+        if (_uiState.value.pendingBlockTextReplacement?.blockId == blockId) {
+            _uiState.update { it.copy(pendingBlockTextReplacement = null) }
+        }
+    }
+
+    fun setShowRevisionHistoryDialog(show: Boolean) {
+        _uiState.update { it.copy(showRevisionHistoryDialog = show) }
+    }
+
+    fun restoreRevision(revisionId: String) {
+        viewModelScope.launch {
+            flushDirtyStateNow()
+            val restored = editorRepository.restoreTextRevision(noteId, revisionId)
+            if (restored == null) {
+                postStatusMessage("Unable to restore revision")
+                return@launch
+            }
+            dirtyBlockUpserts.clear()
+            dirtyBlockDeletes.clear()
+            rawEditStartSnapshots.clear()
+            val pages = _uiState.value.pages
+            val grouped = pages.associate { page ->
+                page.id to restored.filter { it.pageId == page.id }.sortedBy { it.zIndex }
+            }
+            val rev = _uiState.value.revisions.firstOrNull { it.id == revisionId }
+            _uiState.update {
+                it.copy(
+                    blocksByPage = grouped,
+                    editableTitle = rev?.title ?: it.editableTitle,
+                    selectedBlockId = null,
+                    showRevisionHistoryDialog = false,
+                    statusMessage = "Revision restored"
+                )
+            }
+        }
+    }
+
+    fun upsertCustomAttribute(key: String, value: String) {
+        viewModelScope.launch {
+            val saved = tagRepository.upsertNoteAttribute(noteId, key, value)
+            if (!saved) {
+                postStatusMessage("Attribute key and value cannot be empty")
+            }
+        }
+    }
+
+    fun deleteCustomAttribute(attributeId: String) {
+        viewModelScope.launch {
+            tagRepository.deleteNoteAttribute(noteId, attributeId)
+        }
     }
 
     fun toggleBlockTaskCheckbox(pageId: String, blockId: String, sourceLineIndex: Int) {
@@ -2063,6 +2297,7 @@ class EditorViewModel @Inject constructor(
             dirtyBlockUpserts.clear()
             dirtyBlockDeletes.clear()
             editorRepository.persistBlockMutations(noteId, upserts, deletes)
+            editorRepository.maybeCaptureTextRevision(noteId, force = false)
         }
 
         val toSave = dirtyPageIds.toList()
@@ -2145,6 +2380,7 @@ class EditorViewModel @Inject constructor(
                 if (upserts.isNotEmpty() || deletes.isNotEmpty()) {
                     editorRepository.persistBlockMutations(noteId, upserts, deletes)
                 }
+                editorRepository.maybeCaptureTextRevision(noteId, force = false)
                 toSave.forEach { pageId ->
                     snapshotState.strokesByPage[pageId]?.let { strokes ->
                         editorRepository.savePageStrokes(noteId, pageId, strokes)

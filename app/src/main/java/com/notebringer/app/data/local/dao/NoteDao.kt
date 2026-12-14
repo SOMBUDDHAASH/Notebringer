@@ -169,4 +169,38 @@ interface NoteDao {
 
     @Query("DELETE FROM notes WHERE is_trashed = 1")
     suspend fun emptyTrash()
+
+    @Query(
+        """
+        SELECT * FROM notes
+        WHERE parent_note_id = :parentNoteId AND is_trashed = 0
+        ORDER BY is_pinned DESC, updated_at DESC
+        """
+    )
+    fun observeChildNotes(parentNoteId: String): Flow<List<NoteEntity>>
+
+    @Query(
+        """
+        SELECT * FROM notes
+        WHERE is_trashed = 0
+        ORDER BY parent_note_id ASC, is_pinned DESC, title COLLATE NOCASE ASC
+        """
+    )
+    fun observeActiveNoteHierarchy(): Flow<List<NoteEntity>>
+
+    @Query("SELECT * FROM notes WHERE is_trashed = 0 ORDER BY updated_at DESC")
+    suspend fun getAllActiveNotes(): List<NoteEntity>
+
+    @Query(
+        """
+        SELECT * FROM notes
+        WHERE is_trashed = 0 AND LOWER(TRIM(title)) = LOWER(TRIM(:title))
+        ORDER BY updated_at DESC
+        LIMIT 1
+        """
+    )
+    suspend fun findActiveNoteByTitle(title: String): NoteEntity?
+
+    @Query("UPDATE notes SET parent_note_id = :parentNoteId, updated_at = :now WHERE id = :noteId")
+    suspend fun setParentNote(noteId: String, parentNoteId: String?, now: Long)
 }

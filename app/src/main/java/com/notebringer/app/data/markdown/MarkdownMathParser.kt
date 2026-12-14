@@ -49,6 +49,7 @@ object MarkdownMathParser {
 
     private val taskItemRegex = Regex("^(\\s*)[-*+]\\s+\\[([ xX])]\\s*(.*)$")
     private val autoLinkRegex = Regex("https?://[^\\s<>\\[\\]\"']+")
+    private val wikiLinkRegex = Regex("\\[\\[([^\\]\\[\\r\\n]{1,120})\\]\\]")
     private val htmlBrRegex = Regex("(?i)<br\\s*/?>")
 
     private val parser: Parser = Parser.builder()
@@ -113,6 +114,58 @@ object MarkdownMathParser {
         }.getOrElse {
             listOf(MarkdownInline.Text(input.take(2048)))
         }
+    }
+
+    /**
+     * Extracts unique case-insensitive `[[Note Title]]` targets from [markdown], automatically
+     * ignoring fenced/inline code and math blocks via the CommonMark AST.
+     */
+    fun extractWikiLinkTargets(markdown: String): List<String> {
+        if (!markdown.contains("[[")) return emptyList()
+        val seenLower = HashSet<String>()
+        val collected = mutableListOf<String>()
+
+        fun visitInlines(inlines: List<MarkdownInline>) {
+            for (inline in inlines) {
+                when (inline) {
+                    is MarkdownInline.WikiLink -> {
+                        val trimmed = inline.targetTitle.trim()
+                        if (trimmed.isNotEmpty() && seenLower.add(trimmed.lowercase())) {
+                            collected += trimmed
+                        }
+                    }
+                    is MarkdownInline.Bold -> visitInlines(inline.children)
+                    is MarkdownInline.Italic -> visitInlines(inline.children)
+                    is MarkdownInline.Strikethrough -> visitInlines(inline.children)
+                    is MarkdownInline.Link -> visitInlines(inline.label)
+                    else -> Unit
+                }
+            }
+        }
+
+        fun visitBlocks(blocks: List<MarkdownBlock>) {
+            for (block in blocks) {
+                when (block) {
+                    is MarkdownBlock.Heading -> visitInlines(block.inlines)
+                    is MarkdownBlock.Paragraph -> visitInlines(block.inlines)
+                    is MarkdownBlock.Table -> {
+                        block.headers.forEach(::visitInlines)
+                        block.rows.forEach { row -> row.forEach(::visitInlines) }
+                    }
+                    is MarkdownBlock.BulletList -> block.items.forEach { visitBlocks(it.children) }
+                    is MarkdownBlock.OrderedList -> block.items.forEach { visitBlocks(it.children) }
+                    is MarkdownBlock.TaskList -> block.items.forEach {
+                        visitInlines(it.inlines)
+                        visitBlocks(it.children)
+                    }
+                    is MarkdownBlock.Blockquote -> visitBlocks(block.children)
+                    else -> Unit
+                }
+            }
+        }
+
+        visitBlocks(parse(markdown))
+        return collected
     }
 
     /**
@@ -552,27 +605,51 @@ object MarkdownMathParser {
         out: MutableList<MarkdownInline>
     ) {
         if (raw.isEmpty()) return
-        if (insideExplicitLink || (!raw.contains("http://", ignoreCase = true) && !raw.contains("https://", ignoreCase = true))) {
+        val hasUrl = !insideExplicitLink &&
+            (raw.contains("http://", ignoreCase = true) || raw.contains("https://", ignoreCase = true))
+        val hasWiki = raw.contains("[[")
+        if (!hasUrl && !hasWiki) {
             out += MarkdownInline.Text(raw)
             return
         }
+
+        val matches = mutableListOf<Triple<Int, Int, MarkdownInline>>()
+        if (hasWiki) {
+            for (m in wikiLinkRegex.findAll(raw)) {
+                val target = m.groupValues[1].trim()
+                if (target.isEmpty()) continue
+                matches += Triple(m.range.first, m.range.last + 1, MarkdownInline.WikiLink(target))
+            }
+        }
+        if (hasUrl) {
+            for (m in autoLinkRegex.findAll(raw)) {
+                val start = m.range.first
+                if (start > 0 && !raw[start - 1].isWhitespace() && raw[start - 1] != '(') continue
+                val trimmedUrl = trimTrailingUrlPunctuation(m.value)
+                if (trimmedUrl.length <= "https://".length) continue
+                matches += Triple(
+                    start,
+                    start + trimmedUrl.length,
+                    MarkdownInline.Link(label = listOf(MarkdownInline.Text(trimmedUrl)), url = trimmedUrl)
+                )
+            }
+        }
+        if (matches.isEmpty()) {
+            out += MarkdownInline.Text(raw)
+            return
+        }
+
+        matches.sortWith(compareBy<Triple<Int, Int, MarkdownInline>> { it.first }
+            .thenBy { if (it.third is MarkdownInline.WikiLink) 0 else 1 })
+
         var cursor = 0
-        for (m in autoLinkRegex.findAll(raw)) {
-            val start = m.range.first
+        for ((start, end, node) in matches) {
             if (start < cursor) continue
-            if (start > 0 && !raw[start - 1].isWhitespace() && raw[start - 1] != '(') continue
-
-            val trimmedUrl = trimTrailingUrlPunctuation(m.value)
-            if (trimmedUrl.length <= "https://".length) continue
-
             if (start > cursor) {
                 out += MarkdownInline.Text(raw.substring(cursor, start))
             }
-            out += MarkdownInline.Link(
-                label = listOf(MarkdownInline.Text(trimmedUrl)),
-                url = trimmedUrl
-            )
-            cursor = start + trimmedUrl.length
+            out += node
+            cursor = end
         }
         if (cursor < raw.length) {
             out += MarkdownInline.Text(raw.substring(cursor))
@@ -742,8 +819,9 @@ object MarkdownMathParser {
             if (ch == '$' && (i + 1 >= len || input[i + 1] != '$')) {
                 val closeIdx = findClosingSingleDollar(input, i + 1)
                 if (closeIdx != -1) {
-                    val trimmed = input.substring(i + 1, closeIdx).trim()
-                    if (trimmed.isNotEmpty()) {
+                    val rawBetween = input.substring(i + 1, closeIdx)
+                    val trimmed = rawBetween.trim()
+                    if (looksLikeInlineMath(trimmed, rawBetween)) {
                         val idx = inlineMath.size
                         inlineMath += trimmed
                         out.append(prefix).append("IM").append(idx).append('Z')
@@ -841,5 +919,34 @@ object MarkdownMathParser {
             i++
         }
         return -1
+    }
+
+    /**
+     * A currency marker such as `$50 and formula $x_1$` must not consume the opening delimiter
+     * for the following equation. Plain language between two dollar signs is not a math span;
+     * recognizable TeX syntax, operators, or a compact variable expression still is.
+     */
+    private fun looksLikeInlineMath(value: String, rawBetween: String): Boolean {
+        if (value.isBlank()) return false
+        val hasMathSyntax = value.any { it in "\\_^=+*/<>|{}[]()+-" }
+        if (hasMathSyntax) {
+            // Currency amount spanning across plain English words to a later equation
+            // (e.g. "$50 / yr and formula $x_1$") starts with digits and ends with whitespace.
+            if (
+                rawBetween.endsWith(" ") &&
+                rawBetween.firstOrNull()?.isDigit() == true &&
+                !value.contains('\\') &&
+                Regex("[A-Za-z]{2,}").findAll(value).count() >= 2
+            ) {
+                return false
+            }
+            return true
+        }
+
+        if (rawBetween.any { it.isWhitespace() }) {
+            return false
+        }
+        val words = Regex("[A-Za-z]{2,}").findAll(value).count()
+        return words <= 1
     }
 }

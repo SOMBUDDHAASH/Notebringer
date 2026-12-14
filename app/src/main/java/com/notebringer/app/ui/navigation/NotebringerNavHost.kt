@@ -34,7 +34,10 @@ fun NotebringerNavHost(
         }
         composable<EditorRoute> {
             EditorScreen(
-                onBack = { navController.popBackStack() }
+                onBack = { navController.popBackStack() },
+                onOpenNote = { nextNoteId ->
+                    navController.navigate(EditorRoute(nextNoteId))
+                }
             )
         }
     }

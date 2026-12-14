@@ -110,6 +110,63 @@ class MarkdownMathParserTest {
         val blocks = MarkdownMathParser.parse(sb.toString())
         assertTrue(blocks.isNotEmpty())
         val firstPara = blocks.first() as MarkdownBlock.Paragraph
-        assertTrue(firstPara.inlines.any { it is MarkdownInline.InlineMath && it.latex.contains("x_1") })
+        assertTrue(
+            "Expected the formula to survive malformed surrounding Markdown; got ${firstPara.inlines}",
+            firstPara.inlines.any { it is MarkdownInline.InlineMath && it.latex.contains("x_1") }
+        )
+    }
+
+    @Test
+    fun `parses wiki links across blocks while ignoring code and empty brackets`() {
+        val md = """
+            # Overview of [[Signals and Systems]]
+
+            Review [[ Fourier Transform ]] and [[fourier transform]] before Friday.
+            Do not link `[[InlineCodeNote]]` or empty [[]].
+
+            - [ ] Read [[Z Transform]]
+            - Item with [[Laplace Transform]]
+
+            | Topic | Target |
+            | --- | --- |
+            | Notes | [[Table Note]] |
+
+            ```kotlin
+            val ignored = "[[CodeBlockNote]]"
+            ```
+        """.trimIndent()
+
+        val blocks = MarkdownMathParser.parse(md)
+        val heading = blocks[0] as MarkdownBlock.Heading
+        assertTrue(heading.inlines.any {
+            it is MarkdownInline.WikiLink && it.targetTitle == "Signals and Systems"
+        })
+
+        val targets = MarkdownMathParser.extractWikiLinkTargets(md)
+        assertEquals(
+            listOf(
+                "Signals and Systems",
+                "Fourier Transform",
+                "Z Transform",
+                "Laplace Transform",
+                "Table Note"
+            ),
+            targets
+        )
+        assertTrue(targets.none { it.contains("Code") })
+    }
+
+    @Test
+    fun `parseInlines parses wiki links alongside URLs and inline math`() {
+        val inlines = MarkdownMathParser.parseInlines(
+            "Open [[DSP Lecture 1]] or https://example.com with ${'$'}x_0 = 1${'$'}."
+        )
+        val wikiLinks = inlines.filterIsInstance<MarkdownInline.WikiLink>()
+        val webLinks = inlines.filterIsInstance<MarkdownInline.Link>()
+        val math = inlines.filterIsInstance<MarkdownInline.InlineMath>()
+
+        assertEquals(listOf("DSP Lecture 1"), wikiLinks.map { it.targetTitle })
+        assertEquals(listOf("https://example.com"), webLinks.map { it.url })
+        assertEquals(listOf("x_0 = 1"), math.map { it.latex })
     }
 }

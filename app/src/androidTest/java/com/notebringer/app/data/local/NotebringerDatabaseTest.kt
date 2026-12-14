@@ -5,8 +5,10 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.notebringer.app.data.local.entity.NoteEntity
+import com.notebringer.app.data.local.entity.NoteRevisionEntity
 import com.notebringer.app.data.local.entity.PageEntity
 import com.notebringer.app.data.local.util.FtsQuerySanitizer
+import com.notebringer.app.data.pkm.RevisionHistoryPolicy
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.After
@@ -77,5 +79,29 @@ class NotebringerDatabaseTest {
         val afterDelete = pageDao.observePagesForNote("n1").first()
         assertEquals(listOf("p0", "p1"), afterDelete.map { it.id })
         assertEquals(listOf(0, 1), afterDelete.map { it.pageIndex })
+    }
+
+    @Test
+    fun noteRevisionPruneKeepsLatestFifteenRevisions() = runTest {
+        val noteDao = database.noteDao()
+        val revisionDao = database.noteRevisionDao()
+        noteDao.upsert(NoteEntity(id = "n_rev", title = "Revision Test"))
+
+        for (i in 1..20) {
+            revisionDao.insert(
+                NoteRevisionEntity(
+                    id = "r$i",
+                    noteId = "n_rev",
+                    title = "Revision $i",
+                    blocksSnapshotJson = "[]",
+                    createdAt = i * 1_000L
+                )
+            )
+        }
+        revisionDao.pruneOldRevisions("n_rev", RevisionHistoryPolicy.MAX_REVISIONS_PER_NOTE)
+
+        val remaining = revisionDao.observeRevisionsForNote("n_rev").first()
+        assertEquals(15, remaining.size)
+        assertEquals((20 downTo 6).map { "r$it" }, remaining.map { it.id })
     }
 }

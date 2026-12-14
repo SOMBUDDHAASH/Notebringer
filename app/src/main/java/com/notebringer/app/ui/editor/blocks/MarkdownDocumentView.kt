@@ -59,6 +59,7 @@ fun MarkdownDocumentView(
     onToggleTaskCheckbox: (sourceLineIndex: Int) -> Unit,
     smartLinksEnabled: Boolean = true,
     onSmartLinkError: (String) -> Unit = {},
+    onOpenWikiLink: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -91,6 +92,7 @@ fun MarkdownDocumentView(
         onOpenUrl = safeOpenUrl,
         smartLinksEnabled = smartLinksEnabled,
         onSmartLinkClick = handleSmartLink,
+        onOpenWikiLink = onOpenWikiLink,
         modifier = modifier
     )
 }
@@ -106,6 +108,7 @@ private fun MarkdownBlocksColumn(
     onOpenUrl: (String) -> Unit,
     smartLinksEnabled: Boolean,
     onSmartLinkClick: (DetectedSmartLink) -> Unit,
+    onOpenWikiLink: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     Column(
@@ -131,7 +134,8 @@ private fun MarkdownBlocksColumn(
                         fontWeight = FontWeight.Bold,
                         onOpenUrl = onOpenUrl,
                         smartLinksEnabled = smartLinksEnabled,
-                        onSmartLinkClick = onSmartLinkClick
+                        onSmartLinkClick = onSmartLinkClick,
+                        onOpenWikiLink = onOpenWikiLink
                     )
                 }
                 is MarkdownBlock.Paragraph -> {
@@ -142,7 +146,8 @@ private fun MarkdownBlocksColumn(
                         fontSizeSp = 14.5f,
                         onOpenUrl = onOpenUrl,
                         smartLinksEnabled = smartLinksEnabled,
-                        onSmartLinkClick = onSmartLinkClick
+                        onSmartLinkClick = onSmartLinkClick,
+                        onOpenWikiLink = onOpenWikiLink
                     )
                 }
                 is MarkdownBlock.DisplayMath -> {
@@ -169,7 +174,8 @@ private fun MarkdownBlocksColumn(
                         textColorArgb = textColorArgb,
                         onOpenUrl = onOpenUrl,
                         smartLinksEnabled = smartLinksEnabled,
-                        onSmartLinkClick = onSmartLinkClick
+                        onSmartLinkClick = onSmartLinkClick,
+                        onOpenWikiLink = onOpenWikiLink
                     )
                 }
                 is MarkdownBlock.BulletList -> {
@@ -195,6 +201,7 @@ private fun MarkdownBlocksColumn(
                                     onOpenUrl = onOpenUrl,
                                     smartLinksEnabled = smartLinksEnabled,
                                     onSmartLinkClick = onSmartLinkClick,
+                                    onOpenWikiLink = onOpenWikiLink,
                                     modifier = Modifier.weight(1f)
                                 )
                             }
@@ -225,6 +232,7 @@ private fun MarkdownBlocksColumn(
                                     onOpenUrl = onOpenUrl,
                                     smartLinksEnabled = smartLinksEnabled,
                                     onSmartLinkClick = onSmartLinkClick,
+                                    onOpenWikiLink = onOpenWikiLink,
                                     modifier = Modifier.weight(1f)
                                 )
                             }
@@ -262,7 +270,8 @@ private fun MarkdownBlocksColumn(
                                         strikeThrough = task.checked,
                                         onOpenUrl = onOpenUrl,
                                         smartLinksEnabled = smartLinksEnabled,
-                                        onSmartLinkClick = onSmartLinkClick
+                                        onSmartLinkClick = onSmartLinkClick,
+                                        onOpenWikiLink = onOpenWikiLink
                                     )
                                     if (task.children.isNotEmpty()) {
                                         MarkdownBlocksColumn(
@@ -274,7 +283,8 @@ private fun MarkdownBlocksColumn(
                                             onToggleTaskCheckbox = onToggleTaskCheckbox,
                                             onOpenUrl = onOpenUrl,
                                             smartLinksEnabled = smartLinksEnabled,
-                                            onSmartLinkClick = onSmartLinkClick
+                                            onSmartLinkClick = onSmartLinkClick,
+                                            onOpenWikiLink = onOpenWikiLink
                                         )
                                     }
                                 }
@@ -308,6 +318,7 @@ private fun MarkdownBlocksColumn(
                             onOpenUrl = onOpenUrl,
                             smartLinksEnabled = smartLinksEnabled,
                             onSmartLinkClick = onSmartLinkClick,
+                            onOpenWikiLink = onOpenWikiLink,
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
@@ -334,6 +345,7 @@ fun InlineMarkdownText(
     onOpenUrl: (String) -> Unit,
     smartLinksEnabled: Boolean = true,
     onSmartLinkClick: ((DetectedSmartLink) -> Unit)? = null,
+    onOpenWikiLink: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -465,6 +477,26 @@ fun InlineMarkdownText(
                                 )
                             )
                             appendNodes(node.label, insideExplicitLink = true)
+                            pop()
+                        }
+                        is MarkdownInline.WikiLink -> {
+                            pushLink(
+                                LinkAnnotation.Clickable(
+                                    tag = "wiki_${node.targetTitle}",
+                                    styles = TextLinkStyles(
+                                        style = SpanStyle(
+                                            color = linkColor,
+                                            fontWeight = FontWeight.Medium,
+                                            textDecoration = TextDecoration.Underline,
+                                            background = linkColor.copy(alpha = 0.10f)
+                                        )
+                                    ),
+                                    linkInteractionListener = {
+                                        onOpenWikiLink(node.targetTitle)
+                                    }
+                                )
+                            )
+                            append(node.targetTitle)
                             pop()
                         }
                     }

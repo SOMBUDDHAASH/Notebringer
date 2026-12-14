@@ -68,6 +68,7 @@ fun NoteCard(
     onToggleFavorite: () -> Unit,
     onToggleLock: () -> Unit,
     onMoveToFolder: () -> Unit,
+    onCreateSubNote: () -> Unit = {},
     onManageTags: () -> Unit,
     onExportToPdf: () -> Unit = {},
     onMoveToTrash: () -> Unit,
@@ -195,6 +196,13 @@ fun NoteCard(
                             onClick = {
                                 menuExpanded = false
                                 onMoveToFolder()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("New Sub-Note") },
+                            onClick = {
+                                menuExpanded = false
+                                onCreateSubNote()
                             }
                         )
                         DropdownMenuItem(

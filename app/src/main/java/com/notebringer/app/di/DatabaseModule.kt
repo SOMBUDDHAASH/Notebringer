@@ -4,9 +4,13 @@ import android.content.Context
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import com.notebringer.app.data.local.NotebringerDatabase
+import com.notebringer.app.data.local.NotebringerMigrations
 import com.notebringer.app.data.local.dao.ContentBlockDao
 import com.notebringer.app.data.local.dao.FolderDao
+import com.notebringer.app.data.local.dao.NoteAttributeDao
 import com.notebringer.app.data.local.dao.NoteDao
+import com.notebringer.app.data.local.dao.NoteLinkDao
+import com.notebringer.app.data.local.dao.NoteRevisionDao
 import com.notebringer.app.data.local.dao.PageDao
 import com.notebringer.app.data.local.dao.StrokeLayerDao
 import com.notebringer.app.data.local.dao.TagDao
@@ -29,6 +33,7 @@ object DatabaseModule {
             NotebringerDatabase::class.java,
             NotebringerDatabase.DATABASE_NAME
         )
+            .addMigrations(NotebringerMigrations.MIGRATION_1_2)
             .setJournalMode(RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING)
             .build()
 
@@ -38,4 +43,7 @@ object DatabaseModule {
     @Provides fun provideStrokeLayerDao(db: NotebringerDatabase): StrokeLayerDao = db.strokeLayerDao()
     @Provides fun provideContentBlockDao(db: NotebringerDatabase): ContentBlockDao = db.contentBlockDao()
     @Provides fun provideTagDao(db: NotebringerDatabase): TagDao = db.tagDao()
+    @Provides fun provideNoteLinkDao(db: NotebringerDatabase): NoteLinkDao = db.noteLinkDao()
+    @Provides fun provideNoteRevisionDao(db: NotebringerDatabase): NoteRevisionDao = db.noteRevisionDao()
+    @Provides fun provideNoteAttributeDao(db: NotebringerDatabase): NoteAttributeDao = db.noteAttributeDao()
 }

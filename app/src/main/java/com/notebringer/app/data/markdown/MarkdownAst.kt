@@ -73,4 +73,5 @@ sealed interface MarkdownInline {
         val label: List<MarkdownInline>,
         val url: String
     ) : MarkdownInline
+    data class WikiLink(val targetTitle: String) : MarkdownInline
 }
