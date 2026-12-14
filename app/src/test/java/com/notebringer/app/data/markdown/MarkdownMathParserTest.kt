@@ -1,0 +1,100 @@
+package com.notebringer.app.data.markdown
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class MarkdownMathParserTest {
+
+    @Test
+    fun `parses headings blockquotes horizontal rules code blocks and display math`() {
+        val md = """
+            # Title One
+            ### Subtitle
+
+            > Quoted **bold** text
+            > Second line
+
+            ---
+
+            ```kotlin
+            fun add(a: Int, b: Int) = a + b
+            ```
+
+            $$
+            \int_0^1 x^2 \, dx = \frac{1}{3}
+            $$
+        """.trimIndent()
+
+        val blocks = MarkdownMathParser.parse(md)
+
+        assertEquals(6, blocks.size)
+        assertTrue(blocks[0] is MarkdownBlock.Heading)
+        assertEquals(1, (blocks[0] as MarkdownBlock.Heading).level)
+        assertEquals(3, (blocks[1] as MarkdownBlock.Heading).level)
+        assertTrue(blocks[2] is MarkdownBlock.Blockquote)
+        assertTrue(blocks[3] is MarkdownBlock.HorizontalRule)
+        assertTrue(blocks[4] is MarkdownBlock.CodeBlock)
+        assertEquals("kotlin", (blocks[4] as MarkdownBlock.CodeBlock).language)
+        assertTrue(blocks[5] is MarkdownBlock.DisplayMath)
+        assertTrue((blocks[5] as MarkdownBlock.DisplayMath).latex.contains("\\int_0^1"))
+    }
+
+    @Test
+    fun `parses gfm pipe table with alignments inline formatting and inline math`() {
+        val md = """
+            | Pin | Direction | Formula |
+            | :--- | :---: | ---: |
+            | **CLK** | In | ${'$'}f = 1/T${'$'} |
+            | `ALE` | Out | ~~old~~ |
+        """.trimIndent()
+
+        val blocks = MarkdownMathParser.parse(md)
+        assertEquals(1, blocks.size)
+        val table = blocks.first() as MarkdownBlock.Table
+        assertEquals(listOf(TableAlignment.LEFT, TableAlignment.CENTER, TableAlignment.RIGHT), table.alignments)
+        assertEquals(3, table.headers.size)
+        assertEquals(2, table.rows.size)
+        assertTrue(table.rows[0][0].first() is MarkdownInline.Bold)
+        assertTrue(table.rows[0][2].first() is MarkdownInline.InlineMath)
+        assertTrue(table.rows[1][0].first() is MarkdownInline.InlineCode)
+        assertTrue(table.rows[1][2].first() is MarkdownInline.Strikethrough)
+    }
+
+    @Test
+    fun `parses nested lists and toggles task checkboxes by source line index`() {
+        val md = """
+            - [ ] First task
+            - [x] Second task
+            - Bullet one
+              - Nested bullet
+              1. Nested ordered
+        """.trimIndent()
+
+        val blocks = MarkdownMathParser.parse(md)
+        val taskList = blocks[0] as MarkdownBlock.TaskList
+        assertEquals(2, taskList.items.size)
+        assertEquals(0, taskList.items[0].sourceLineIndex)
+        assertEquals(false, taskList.items[0].checked)
+        assertEquals(1, taskList.items[1].sourceLineIndex)
+        assertEquals(true, taskList.items[1].checked)
+
+        val toggled = MarkdownMathParser.toggleTaskCheckboxAtLine(md, 0)
+        assertTrue(toggled.startsWith("- [x] First task"))
+
+        val bulletList = blocks[1] as MarkdownBlock.BulletList
+        assertEquals(1, bulletList.items.size)
+        assertEquals(3, bulletList.items[0].children.size)
+    }
+
+    @Test
+    fun `parses inline links and auto-linked urls`() {
+        val inlines = MarkdownMathParser.parseInlines(
+            "See [Docs](https://developer.android.com) and https://kotlinlang.org."
+        )
+        val links = inlines.filterIsInstance<MarkdownInline.Link>()
+        assertEquals(2, links.size)
+        assertEquals("https://developer.android.com", links[0].url)
+        assertEquals("https://kotlinlang.org", links[1].url)
+    }
+}

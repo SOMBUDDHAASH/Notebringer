@@ -1,0 +1,20 @@
+# Local SDK & release signing secrets
+local.properties
+keystore.properties
+*.jks
+*.keystore
+
+# Gradle & Android Studio generated files
+.gradle/
+build/
+**/build/
+.idea/
+*.iml
+.cxx/
+captures/
+*.log
+*.hprof
+
+# OS artifacts
+.DS_Store
+Thumbs.db

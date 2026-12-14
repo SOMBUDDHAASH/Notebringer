@@ -1,0 +1,426 @@
+package com.notebringer.app.data.repository
+
+import android.graphics.Bitmap
+import android.util.LruCache
+import androidx.room.withTransaction
+import com.notebringer.app.core.MemoryProfile
+import com.notebringer.app.data.ink.InkFileCodec
+import com.notebringer.app.data.ink.PersistedStroke
+import com.notebringer.app.data.ink.ThumbnailGenerator
+import com.notebringer.app.data.local.NotebringerDatabase
+import com.notebringer.app.data.local.dao.ContentBlockDao
+import com.notebringer.app.data.local.dao.NoteDao
+import com.notebringer.app.data.local.dao.PageDao
+import com.notebringer.app.data.local.dao.StrokeLayerDao
+import com.notebringer.app.data.local.entity.ContentBlockEntity
+import com.notebringer.app.data.local.entity.NoteWithPages
+import com.notebringer.app.data.local.entity.PageEntity
+import com.notebringer.app.data.local.entity.PageMode
+import com.notebringer.app.data.local.entity.PageSize
+import com.notebringer.app.data.local.entity.PaperTemplate
+import com.notebringer.app.data.local.entity.PaperTheme
+import com.notebringer.app.data.local.entity.StrokeLayerEntity
+import com.notebringer.app.data.local.entity.newVaultId
+import com.notebringer.app.data.local.storage.VaultStorageManager
+import com.notebringer.app.data.markdown.AiClipboardNormalizer
+import com.notebringer.app.data.pdf.NoteExportSnapshot
+import com.notebringer.app.data.pdf.PageExportSnapshot
+import com.notebringer.app.data.pdf.PdfBackgroundRenderer
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
+import javax.inject.Inject
+import javax.inject.Singleton
+
+/**
+ * Coordinates note/page Room transactions, `.ink` layer serialization, content block persistence,
+ * FTS4 plain-text cache synchronization, page duplication/deletion, LRU-bounded stroke caching,
+ * and thumbnail generation.
+ */
+@Singleton
+class EditorRepository @Inject constructor(
+    private val database: NotebringerDatabase,
+    private val noteDao: NoteDao,
+    private val pageDao: PageDao,
+    private val strokeLayerDao: StrokeLayerDao,
+    private val contentBlockDao: ContentBlockDao,
+    private val vaultStorageManager: VaultStorageManager,
+    private val inkFileCodec: InkFileCodec,
+    private val thumbnailGenerator: ThumbnailGenerator,
+    private val pdfBackgroundRenderer: PdfBackgroundRenderer,
+    private val memoryProfile: MemoryProfile
+) {
+    /** Bounded per-page decoded stroke cache sized adaptively (`4` pages LOW tier, `8` STANDARD). */
+    private val strokeCache = object : LruCache<String, List<PersistedStroke>>(
+        memoryProfile.config.decodedStrokeCachePages.coerceAtLeast(2)
+    ) {}
+
+    fun observeNoteWithPages(noteId: String): Flow<NoteWithPages?> =
+        noteDao.observeNoteWithPages(noteId)
+
+    suspend fun loadPageStrokes(pageId: String, primaryLayer: StrokeLayerEntity?): List<PersistedStroke> {
+        strokeCache.get(pageId)?.let { return it }
+        val layer = primaryLayer ?: strokeLayerDao.getLayersForPage(pageId).firstOrNull()
+        val decoded = if (layer == null) {
+            emptyList()
+        } else {
+            withContext(Dispatchers.IO) {
+                val file = vaultStorageManager.resolveVaultFile(layer.fileRelativePath)
+                runCatching { inkFileCodec.decode(file) }.getOrDefault(emptyList())
+            }
+        }
+        strokeCache.put(pageId, decoded)
+        return decoded
+    }
+
+    fun updateCachedPageStrokes(pageId: String, strokes: List<PersistedStroke>) {
+        strokeCache.put(pageId, strokes)
+    }
+
+    fun evictPageCache(pageId: String) {
+        strokeCache.remove(pageId)
+    }
+
+    fun trimStrokeCache(maxPages: Int) {
+        strokeCache.trimToSize(maxPages.coerceAtLeast(0))
+    }
+
+    suspend fun savePageStrokes(
+        noteId: String,
+        pageId: String,
+        strokes: List<PersistedStroke>
+    ) {
+        strokeCache.put(pageId, strokes)
+        vaultStorageManager.ensureNoteDirectory(noteId)
+
+        val existingLayer = strokeLayerDao.getLayersForPage(pageId).firstOrNull()
+        val layer = existingLayer ?: run {
+            val newLayerId = newVaultId()
+            StrokeLayerEntity(
+                id = newLayerId,
+                pageId = pageId,
+                noteId = noteId,
+                layerOrder = 0,
+                fileRelativePath = vaultStorageManager.defaultStrokeLayerRelativePath(noteId, newLayerId)
+            ).also { created ->
+                strokeLayerDao.upsert(created)
+            }
+        }
+
+        val targetFile = vaultStorageManager.resolveVaultFile(layer.fileRelativePath)
+        val byteSize = withContext(Dispatchers.IO) {
+            inkFileCodec.writeAtomically(targetFile, strokes)
+        }
+        val now = System.currentTimeMillis()
+        strokeLayerDao.updateStats(
+            layerId = layer.id,
+            strokeCount = strokes.size,
+            byteSize = byteSize,
+            now = now
+        )
+        noteDao.touchUpdatedAt(noteId, now)
+    }
+
+    suspend fun renameNote(noteId: String, title: String) {
+        val trimmed = title.trim()
+        if (trimmed.isEmpty()) return
+        noteDao.rename(noteId, trimmed, System.currentTimeMillis())
+    }
+
+    suspend fun setPageMode(noteId: String, pageMode: PageMode) {
+        noteDao.updatePageMode(noteId, pageMode, System.currentTimeMillis())
+    }
+
+    suspend fun setNoteLocked(noteId: String, isLocked: Boolean) {
+        noteDao.setLocked(noteId, isLocked, System.currentTimeMillis())
+    }
+
+    suspend fun updateNoteDefaults(
+        noteId: String,
+        pageSize: PageSize,
+        template: PaperTemplate,
+        paperTheme: PaperTheme
+    ) {
+        noteDao.updateDefaults(noteId, pageSize, template, paperTheme, System.currentTimeMillis())
+    }
+
+    suspend fun updatePageOverrides(
+        pageId: String,
+        templateOverride: PaperTemplate?,
+        paperThemeOverride: PaperTheme?
+    ) {
+        pageDao.updateTemplateAndThemeOverride(
+            pageId = pageId,
+            templateOverride = templateOverride,
+            paperThemeOverride = paperThemeOverride,
+            now = System.currentTimeMillis()
+        )
+    }
+
+    suspend fun insertBlankPageAt(
+        noteId: String,
+        targetIndex: Int,
+        templateOverride: PaperTemplate? = null,
+        paperThemeOverride: PaperTheme? = null,
+        widthPt: Float? = null,
+        heightPt: Float? = null
+    ): PageEntity? {
+        val note = noteDao.getById(noteId) ?: return null
+        val existingPages = if (widthPt == null || heightPt == null) {
+            pageDao.getPagesForNote(noteId)
+        } else {
+            emptyList()
+        }
+        val adjacentPage = existingPages.getOrNull(targetIndex)
+            ?: existingPages.getOrNull((targetIndex - 1).coerceAtLeast(0))
+        val effectiveWidthPt = widthPt
+            ?: if (note.defaultPageSize == PageSize.CUSTOM && adjacentPage != null) {
+                adjacentPage.widthPt
+            } else {
+                note.defaultPageSize.widthPt
+            }
+        val effectiveHeightPt = heightPt
+            ?: if (note.defaultPageSize == PageSize.CUSTOM && adjacentPage != null) {
+                adjacentPage.heightPt
+            } else {
+                note.defaultPageSize.heightPt
+            }
+
+        val now = System.currentTimeMillis()
+        val pageId = newVaultId()
+        val layerId = newVaultId()
+        val page = PageEntity(
+            id = pageId,
+            noteId = noteId,
+            pageIndex = targetIndex,
+            widthPt = effectiveWidthPt,
+            heightPt = effectiveHeightPt,
+            templateOverride = templateOverride,
+            paperThemeOverride = paperThemeOverride,
+            backgroundPdfPageIndex = null,
+            updatedAt = now
+        )
+        val layer = StrokeLayerEntity(
+            id = layerId,
+            pageId = pageId,
+            noteId = noteId,
+            layerOrder = 0,
+            fileRelativePath = vaultStorageManager.defaultStrokeLayerRelativePath(noteId, layerId),
+            updatedAt = now
+        )
+
+        vaultStorageManager.ensureNoteDirectory(noteId)
+        database.withTransaction {
+            pageDao.insertPageAt(page, targetIndex, now)
+            strokeLayerDao.upsert(layer)
+            noteDao.touchUpdatedAt(noteId, now)
+        }
+        strokeCache.put(pageId, emptyList())
+        return page
+    }
+
+    suspend fun duplicatePage(noteId: String, sourcePageId: String): PageEntity? {
+        val sourcePage = pageDao.getById(sourcePageId) ?: return null
+        val sourceLayers = strokeLayerDao.getLayersForPage(sourcePageId)
+        val sourceBlocks = contentBlockDao.observeBlocksForPage(sourcePageId).first()
+        val now = System.currentTimeMillis()
+        val newPageId = newVaultId()
+        val targetIndex = sourcePage.pageIndex + 1
+
+        val clonedPage = sourcePage.copy(
+            id = newPageId,
+            pageIndex = targetIndex,
+            updatedAt = now
+        )
+
+        vaultStorageManager.ensureNoteDirectory(noteId)
+        val clonedLayers = mutableListOf<StrokeLayerEntity>()
+        withContext(Dispatchers.IO) {
+            if (sourceLayers.isEmpty()) {
+                val layerId = newVaultId()
+                clonedLayers += StrokeLayerEntity(
+                    id = layerId,
+                    pageId = newPageId,
+                    noteId = noteId,
+                    layerOrder = 0,
+                    fileRelativePath = vaultStorageManager.defaultStrokeLayerRelativePath(noteId, layerId),
+                    updatedAt = now
+                )
+            } else {
+                sourceLayers.forEach { srcLayer ->
+                    val newLayerId = newVaultId()
+                    val newPath = vaultStorageManager.defaultStrokeLayerRelativePath(noteId, newLayerId)
+                    val srcFile = vaultStorageManager.resolveVaultFile(srcLayer.fileRelativePath)
+                    val dstFile = vaultStorageManager.resolveVaultFile(newPath)
+                    if (srcFile.exists()) {
+                        srcFile.copyTo(dstFile, overwrite = true)
+                    }
+                    clonedLayers += srcLayer.copy(
+                        id = newLayerId,
+                        pageId = newPageId,
+                        fileRelativePath = newPath,
+                        updatedAt = now
+                    )
+                }
+            }
+        }
+
+        val clonedBlocks = sourceBlocks.map { srcBlock ->
+            srcBlock.copy(
+                id = newVaultId(),
+                pageId = newPageId,
+                createdAt = now,
+                updatedAt = now
+            )
+        }
+
+        database.withTransaction {
+            pageDao.insertPageAt(clonedPage, targetIndex, now)
+            clonedLayers.forEach { strokeLayerDao.upsert(it) }
+            clonedBlocks.forEach { contentBlockDao.upsert(it) }
+            if (clonedBlocks.isNotEmpty()) {
+                syncPlainTextCacheInternal(noteId, now)
+            } else {
+                noteDao.touchUpdatedAt(noteId, now)
+            }
+        }
+        strokeCache.get(sourcePageId)?.let { cached ->
+            strokeCache.put(newPageId, cached)
+        }
+        return clonedPage
+    }
+
+    suspend fun reorderPages(noteId: String, orderedPageIds: List<String>) {
+        val now = System.currentTimeMillis()
+        database.withTransaction {
+            pageDao.reorderPages(noteId, orderedPageIds, now)
+            noteDao.touchUpdatedAt(noteId, now)
+        }
+    }
+
+    /**
+     * Deletes a page and its orphaned `.ink` files unless it is the last remaining page in the note.
+     */
+    suspend fun deletePage(noteId: String, pageId: String): Boolean {
+        val pageCount = pageDao.getPageCount(noteId)
+        if (pageCount <= 1) return false
+
+        val relativePaths = strokeLayerDao.getFilePathsForPage(pageId)
+        database.withTransaction {
+            pageDao.deletePageAndCompact(pageId)
+            syncPlainTextCacheInternal(noteId, System.currentTimeMillis())
+        }
+        strokeCache.remove(pageId)
+
+        withContext(Dispatchers.IO) {
+            relativePaths.forEach { rel ->
+                runCatching {
+                    val f = vaultStorageManager.resolveVaultFile(rel)
+                    if (f.exists()) f.delete()
+                }
+            }
+        }
+        return true
+    }
+
+    suspend fun persistBlockMutations(
+        noteId: String,
+        upserts: List<ContentBlockEntity>,
+        deletes: List<String>
+    ) {
+        if (upserts.isEmpty() && deletes.isEmpty()) return
+        val now = System.currentTimeMillis()
+        database.withTransaction {
+            upserts.forEach { contentBlockDao.upsert(it) }
+            deletes.forEach { contentBlockDao.deleteById(it) }
+            syncPlainTextCacheInternal(noteId, now)
+        }
+    }
+
+    private suspend fun syncPlainTextCacheInternal(noteId: String, now: Long) {
+        val rawSegments = contentBlockDao.getAllRawTextForNote(noteId)
+        val combined = rawSegments.joinToString("\n\n") {
+            AiClipboardNormalizer.toSearchablePlainText(it)
+        }.trim()
+        noteDao.updatePlainTextCache(noteId, combined, now)
+    }
+
+    suspend fun clearPageStrokes(noteId: String, pageId: String) {
+        savePageStrokes(noteId, pageId, emptyList())
+    }
+
+    suspend fun loadPdfDisplayPage(
+        relativePath: String,
+        pdfPageIndex: Int,
+        requestedLongestEdgePx: Int
+    ): Bitmap? = pdfBackgroundRenderer.renderDisplayPage(
+        relativePath = relativePath,
+        pageIndex = pdfPageIndex,
+        requestedLongestEdgePx = requestedLongestEdgePx
+    )
+
+    suspend fun getNoteExportSnapshot(
+        noteId: String,
+        systemInDarkTheme: Boolean,
+        amoledDarkPaper: Boolean,
+        invertPdfInDarkPaper: Boolean
+    ): NoteExportSnapshot? = withContext(Dispatchers.IO) {
+        val noteWithPages = noteDao.observeNoteWithPages(noteId).first() ?: return@withContext null
+        val pageSnapshots = noteWithPages.pages
+            .sortedBy { it.page.pageIndex }
+            .map { pwc ->
+                val strokes = loadPageStrokes(pwc.page.id, pwc.strokeLayers.firstOrNull())
+                PageExportSnapshot(
+                    page = pwc.page,
+                    strokes = strokes,
+                    blocks = pwc.contentBlocks.sortedBy { it.zIndex }
+                )
+            }
+        NoteExportSnapshot(
+            note = noteWithPages.note,
+            pages = pageSnapshots,
+            systemInDarkTheme = systemInDarkTheme,
+            amoledDarkPaper = amoledDarkPaper,
+            invertPdfInDarkPaper = invertPdfInDarkPaper
+        )
+    }
+
+    suspend fun generateAndSaveThumbnail(
+        noteId: String,
+        firstPage: PageEntity,
+        firstPageStrokes: List<PersistedStroke>,
+        template: PaperTemplate,
+        paperTheme: PaperTheme,
+        systemInDarkTheme: Boolean,
+        amoledDarkPaper: Boolean
+    ) {
+        val pdfRelPath = noteDao.getById(noteId)?.sourcePdfRelativePath
+        val pdfBgBitmap = if (firstPage.backgroundPdfPageIndex != null && !pdfRelPath.isNullOrBlank()) {
+            pdfBackgroundRenderer.renderDisplayPage(
+                relativePath = pdfRelPath,
+                pageIndex = firstPage.backgroundPdfPageIndex,
+                requestedLongestEdgePx = 720
+            )
+        } else {
+            null
+        }
+        val relPath = vaultStorageManager.defaultThumbnailRelativePath(noteId)
+        val file = vaultStorageManager.resolveVaultFile(relPath)
+        thumbnailGenerator.writeThumbnailWebpAtomically(
+            targetFile = file,
+            page = firstPage,
+            strokes = firstPageStrokes,
+            template = template,
+            paperTheme = paperTheme,
+            systemInDarkTheme = systemInDarkTheme,
+            amoledDarkPaper = amoledDarkPaper,
+            pdfBackgroundBitmap = pdfBgBitmap
+        )
+        noteDao.updateThumbnailPath(noteId, relPath, System.currentTimeMillis())
+    }
+
+    companion object {
+        private const val MAX_CACHED_PAGES = 24
+    }
+}

@@ -1,0 +1,1438 @@
+package com.notebringer.app.ui.editor.canvas
+
+import android.graphics.Bitmap
+import android.graphics.Paint
+import android.graphics.RectF
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.FitScreen
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke as ComposeStrokeStyle
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerType
+import androidx.compose.ui.input.pointer.isSecondaryPressed
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInParent
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
+import androidx.core.graphics.withSave
+import androidx.ink.authoring.compose.InProgressStrokes
+import androidx.ink.brush.Brush
+import androidx.ink.brush.TextureBitmapStore
+import androidx.ink.rendering.android.canvas.CanvasStrokeRenderer
+import androidx.ink.strokes.Stroke
+import androidx.compose.ui.graphics.toArgb
+import com.notebringer.app.data.ink.ActiveToolMode
+import com.notebringer.app.data.ink.Bounds2D
+import com.notebringer.app.data.ink.InkBrushFactory
+import com.notebringer.app.data.ink.PersistedStroke
+import com.notebringer.app.data.ink.Point2D
+import com.notebringer.app.data.ink.StylusButtonAction
+import com.notebringer.app.data.local.entity.BlockPlacement
+import com.notebringer.app.data.local.entity.ContentBlockEntity
+import com.notebringer.app.data.local.entity.ContentBlockType
+import com.notebringer.app.data.local.entity.PageEntity
+import com.notebringer.app.data.local.entity.PageMode
+import com.notebringer.app.data.local.entity.PaperTemplate
+import com.notebringer.app.data.local.entity.PaperTheme
+import com.notebringer.app.data.markdown.AiClipboardNormalizer
+import com.notebringer.app.data.pdf.PdfBackgroundRenderer
+import com.notebringer.app.ui.editor.blocks.RichContentBlockOverlay
+import com.notebringer.app.ui.editor.viewport.ViewportTransform
+import kotlinx.coroutines.launch
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+@Composable
+fun InkPageCanvas(
+    pages: List<PageEntity>,
+    pageMode: PageMode,
+    defaultTemplate: PaperTemplate,
+    defaultPaperTheme: PaperTheme,
+    amoledDarkPaper: Boolean,
+    sourcePdfRelativePath: String? = null,
+    invertPdfInDarkPaper: Boolean = false,
+    onLoadPdfPageBitmap: (suspend (pdfPageIndex: Int, longestEdgePx: Int) -> Bitmap?)? = null,
+    strokesByPage: Map<String, List<PersistedStroke>>,
+    blocksByPage: Map<String, List<ContentBlockEntity>>,
+    selectedBlockId: String?,
+    activeToolMode: ActiveToolMode,
+    displayBrush: Brush?,
+    stylusOnlyMode: Boolean,
+    stylusButtonAction: StylusButtonAction = StylusButtonAction.HOLD_TO_ERASE,
+    smartLinksEnabled: Boolean = true,
+    onSmartLinkError: (String) -> Unit = {},
+    lassoPageId: String? = null,
+    selectedStrokeIds: Set<String> = emptySet(),
+    selectionBoundsPt: Bounds2D? = null,
+    highlightedAudioStrokeIds: Set<String> = emptySet(),
+    tapToJumpToStrokeActive: Boolean = false,
+    eraserRadiusPt: Float,
+    toolbarMaskPath: Path? = null,
+    currentPageIndex: Int,
+    scrollToPageRequest: Int?,
+    onConsumeScrollRequest: () -> Unit,
+    onVisiblePagesChanged: (firstVisibleIndex: Int, lastVisibleIndex: Int) -> Unit,
+    onStrokesFinished: (List<Stroke>, DocumentLayoutSnapshot) -> Unit,
+    onStartEraseGesture: () -> Unit,
+    onEraseSegment: (pageId: String, startPagePt: Offset, endPagePt: Offset) -> Unit,
+    onFinishEraseGesture: () -> Unit,
+    onLassoPolygonCompleted: (pageId: String, polygonPt: List<Point2D>) -> Unit = { _, _ -> },
+    onLassoMoveCommitted: (dxPt: Float, dyPt: Float) -> Unit = { _, _ -> },
+    onLassoResizeCommitted: (beforeBounds: Bounds2D, afterBounds: Bounds2D) -> Unit = { _, _ -> },
+    onLassoRecolor: (Int) -> Unit = {},
+    onLassoDuplicate: () -> Unit = {},
+    onLassoDelete: () -> Unit = {},
+    onClearLassoSelection: () -> Unit = {},
+    onStylusTempToolOverride: (ActiveToolMode?) -> Unit = {},
+    onOpenStylusQuickPalette: (Offset) -> Unit = {},
+    onTapStrokeAt: (pageId: String, pointPt: Offset) -> Unit = { _, _ -> },
+    onSelectBlock: (String?) -> Unit,
+    onToggleBlockEditRaw: (pageId: String, blockId: String) -> Unit,
+    onUpdateBlockRawContent: (pageId: String, blockId: String, newRaw: String) -> Unit,
+    onToggleBlockTaskCheckbox: (pageId: String, blockId: String, sourceLineIndex: Int) -> Unit,
+    onToggleBlockPlacement: (pageId: String, blockId: String) -> Unit,
+    onBringBlockToFront: (pageId: String, blockId: String) -> Unit,
+    onCropImageBlock: (pageId: String, blockId: String) -> Unit = { _, _ -> },
+    onRotateImageBlock: (pageId: String, blockId: String) -> Unit = { _, _ -> },
+    onDuplicateBlock: (pageId: String, blockId: String) -> Unit,
+    onDeleteBlock: (pageId: String, blockId: String) -> Unit,
+    onCommitBlockTransform: (pageId: String, blockId: String, xPt: Float, yPt: Float, widthPt: Float, heightPt: Float) -> Unit,
+    onOpenPageSorter: () -> Unit,
+    onAddPageAtEnd: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val density = LocalDensity.current
+    val horizontalPaddingPx = with(density) { 12.dp.toPx() }
+    val pageGapPx = with(density) { 18.dp.toPx() }
+    val systemDark = isSystemInDarkTheme()
+
+    var userZoom by rememberSaveable { mutableFloatStateOf(1.0f) }
+    var panXPx by rememberSaveable { mutableFloatStateOf(0f) }
+    var scrollYPt by rememberSaveable { mutableFloatStateOf(0f) }
+
+    var wetInkTemporarilyBlocked by remember { mutableStateOf(false) }
+    var touchInteractingWithBlock by remember { mutableStateOf(false) }
+    var eraserCursorViewportPx by remember { mutableStateOf<Offset?>(null) }
+
+    var activeLassoPolygonViewportPx by remember { mutableStateOf<List<Offset>>(emptyList()) }
+    var lassoDragOffsetPt by remember { mutableStateOf(Offset.Zero) }
+    var lassoPreviewResizeBoundsPt by remember { mutableStateOf<Bounds2D?>(null) }
+    var stylusSideButtonDown by remember { mutableStateOf(false) }
+    var rawStylusButtonDown by remember { mutableStateOf(false) }
+    var canvasWindowTopLeft by remember { mutableStateOf(Offset.Zero) }
+    var canvasWindowSize by remember { mutableStateOf(IntSize.Zero) }
+
+    val hostActivity = LocalContext.current as? android.app.Activity
+
+    val audioHighlightColorArgb = MaterialTheme.colorScheme.primary.toArgb()
+    val lassoHandleHitRadiusPx = with(density) { 24.dp.toPx() }
+    val tapSlopPx = with(density) { 10.dp.toPx() }
+
+    // Tracks actual viewport bounds of rendered blocks for stylus-only finger hit-testing
+    val blockScreenBounds = remember { mutableMapOf<String, Rect>() }
+
+    val canvasStrokeRenderer = remember {
+        CanvasStrokeRenderer.create(TextureBitmapStore { null })
+    }
+
+    val pdfPageBitmaps = remember(sourcePdfRelativePath) { mutableStateMapOf<Int, Bitmap>() }
+    val pdfPageBuckets = remember(sourcePdfRelativePath) { mutableStateMapOf<Int, Int>() }
+
+    val adaptedStrokeCache = remember {
+        object : LinkedHashMap<Pair<String, Boolean>, Stroke>(256, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Pair<String, Boolean>, Stroke>?): Boolean =
+                size > 2048
+        }
+    }
+
+    BoxWithConstraints(
+        modifier = modifier
+            .fillMaxSize()
+            .background(
+                if (pageMode == PageMode.PAGED) {
+                    MaterialTheme.colorScheme.surfaceContainerLowest
+                } else {
+                    Color(
+                        PaperTemplateRenderer.resolvePalette(
+                            theme = defaultPaperTheme,
+                            systemInDarkTheme = systemDark,
+                            amoledDarkPaper = amoledDarkPaper
+                        ).backgroundColorArgb
+                    )
+                }
+            )
+            .clipToBounds()
+    ) {
+        val viewportWidthPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
+        val viewportHeightPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+
+        val approxRefWidthPt = (pages.maxOfOrNull { it.widthPt } ?: 595.28f).coerceAtLeast(1f)
+        val fitScale = ((viewportWidthPx - 2f * horizontalPaddingPx).coerceAtLeast(1f)) / approxRefWidthPt
+        val effectiveScale = fitScale * userZoom
+
+        val layout = remember(
+            pages,
+            pageMode,
+            viewportWidthPx,
+            horizontalPaddingPx,
+            pageGapPx,
+            userZoom,
+            panXPx,
+            scrollYPt
+        ) {
+            val scrollPx = scrollYPt * effectiveScale
+            InkCanvasGeometry.computeLayout(
+                pages = pages,
+                pageMode = pageMode,
+                viewportWidthPx = viewportWidthPx,
+                horizontalPaddingPx = horizontalPaddingPx,
+                pageGapPx = pageGapPx,
+                userZoom = userZoom,
+                panXPx = panXPx,
+                scrollYPx = scrollPx
+            )
+        }
+
+        val maxScrollYPt = remember(layout, viewportHeightPx) {
+            val extraBottomPx = if (pageMode == PageMode.PAGED) viewportHeightPx * 0.25f else viewportHeightPx * 0.35f
+            ((layout.totalDocHeightPx + extraBottomPx - viewportHeightPx).coerceAtLeast(0f)) /
+                layout.effectiveScalePxPerPt.coerceAtLeast(1e-4f)
+        }
+
+        LaunchedEffect(layout.maxPageWidthPx, viewportWidthPx, maxScrollYPt) {
+            val maxPanX = ((layout.maxPageWidthPx - viewportWidthPx) * 0.5f + horizontalPaddingPx)
+                .coerceAtLeast(0f)
+            panXPx = if (userZoom <= 1.02f) 0f else panXPx.coerceIn(-maxPanX, maxPanX)
+            scrollYPt = scrollYPt.coerceIn(0f, maxScrollYPt)
+        }
+
+        LaunchedEffect(scrollToPageRequest, layout.pages.size) {
+            val targetIndex = scrollToPageRequest ?: return@LaunchedEffect
+            val targetMetric = layout.pages.getOrNull(targetIndex)
+            if (targetMetric != null) {
+                val targetYPx = (targetMetric.originYPx + scrollYPt * layout.effectiveScalePxPerPt) -
+                    (if (pageMode == PageMode.PAGED) pageGapPx * 0.5f else 0f)
+                scrollYPt = (targetYPx / layout.effectiveScalePxPerPt).coerceIn(0f, maxScrollYPt)
+                onConsumeScrollRequest()
+            }
+        }
+
+        val visibleMetrics = remember(layout, viewportHeightPx) {
+            layout.pages.filter { metric ->
+                metric.bottomPx >= -viewportHeightPx * 0.5f &&
+                    metric.originYPx <= viewportHeightPx * 1.5f
+            }
+        }
+
+        val strictlyVisibleIndices = remember(layout, viewportHeightPx) {
+            val onScreen = layout.pages.filter { metric ->
+                metric.bottomPx > 0f && metric.originYPx < viewportHeightPx
+            }
+            if (onScreen.isEmpty()) {
+                0 to (layout.pages.size - 1).coerceAtLeast(0)
+            } else {
+                onScreen.first().index to onScreen.last().index
+            }
+        }
+
+        LaunchedEffect(strictlyVisibleIndices) {
+            onVisiblePagesChanged(strictlyVisibleIndices.first, strictlyVisibleIndices.second)
+        }
+
+        val requestedPdfTiles = if (sourcePdfRelativePath != null && onLoadPdfPageBitmap != null) {
+            visibleMetrics.mapNotNull { metric ->
+                val pdfIdx = metric.page.backgroundPdfPageIndex ?: return@mapNotNull null
+                val bucket = PdfBackgroundRenderer.bucketLongestEdgePx(
+                    maxOf(metric.widthPx, metric.heightPx).roundToInt()
+                )
+                pdfIdx to bucket
+            }
+        } else {
+            emptyList()
+        }
+
+        LaunchedEffect(sourcePdfRelativePath, requestedPdfTiles, onLoadPdfPageBitmap) {
+            val loader = onLoadPdfPageBitmap ?: return@LaunchedEffect
+            if (sourcePdfRelativePath.isNullOrBlank()) return@LaunchedEffect
+            requestedPdfTiles.forEach { (pdfIdx, bucket) ->
+                val existing = pdfPageBitmaps[pdfIdx]
+                val loadedBucket = pdfPageBuckets[pdfIdx]
+                if (existing == null || existing.isRecycled || loadedBucket != bucket) {
+                    launch {
+                        val rendered = loader(pdfIdx, bucket)
+                        if (rendered != null && !rendered.isRecycled) {
+                            pdfPageBitmaps[pdfIdx] = rendered
+                            pdfPageBuckets[pdfIdx] = bucket
+                        }
+                    }
+                }
+            }
+        }
+
+        val latestLayout by rememberUpdatedState(layout)
+        val latestStylusOnly by rememberUpdatedState(stylusOnlyMode)
+        val latestToolMode by rememberUpdatedState(activeToolMode)
+        val latestMaxScrollYPt by rememberUpdatedState(maxScrollYPt)
+        val latestBrush by rememberUpdatedState(displayBrush)
+        val latestOnStartErase by rememberUpdatedState(onStartEraseGesture)
+        val latestOnEraseSegment by rememberUpdatedState(onEraseSegment)
+        val latestOnFinishErase by rememberUpdatedState(onFinishEraseGesture)
+        val latestOnStrokesFinished by rememberUpdatedState(onStrokesFinished)
+        val latestOnSelectBlock by rememberUpdatedState(onSelectBlock)
+        val latestStylusButtonAction by rememberUpdatedState(stylusButtonAction)
+        val latestLassoPageId by rememberUpdatedState(lassoPageId)
+        val latestSelectedStrokeIds by rememberUpdatedState(selectedStrokeIds)
+        val latestSelectionBoundsPt by rememberUpdatedState(selectionBoundsPt)
+        val latestTapJumpAudio by rememberUpdatedState(tapToJumpToStrokeActive)
+        val latestOnLassoPolygon by rememberUpdatedState(onLassoPolygonCompleted)
+        val latestOnLassoMove by rememberUpdatedState(onLassoMoveCommitted)
+        val latestOnLassoResize by rememberUpdatedState(onLassoResizeCommitted)
+        val latestOnClearLasso by rememberUpdatedState(onClearLassoSelection)
+        val latestOnStylusTempOverride by rememberUpdatedState(onStylusTempToolOverride)
+        val latestOnQuickPalette by rememberUpdatedState(onOpenStylusQuickPalette)
+        val latestOnTapStroke by rememberUpdatedState(onTapStrokeAt)
+
+        fun handleStylusSideButtonEdge(isStylusPresent: Boolean, isButtonPressed: Boolean, anchorPos: Offset?) {
+            if (!isStylusPresent && !stylusSideButtonDown) return
+            val nextDown = isStylusPresent && isButtonPressed
+            if (nextDown && !stylusSideButtonDown) {
+                stylusSideButtonDown = true
+                when (latestStylusButtonAction) {
+                    StylusButtonAction.HOLD_TO_ERASE -> latestOnStylusTempOverride(ActiveToolMode.ERASER)
+                    StylusButtonAction.LASSO_SELECT -> latestOnStylusTempOverride(ActiveToolMode.LASSO)
+                    StylusButtonAction.FLOATING_PALETTE -> {
+                        if (anchorPos != null) latestOnQuickPalette(anchorPos)
+                    }
+                }
+            } else if (!nextDown && stylusSideButtonDown) {
+                stylusSideButtonDown = false
+                if (latestStylusButtonAction == StylusButtonAction.HOLD_TO_ERASE ||
+                    latestStylusButtonAction == StylusButtonAction.LASSO_SELECT
+                ) {
+                    latestOnStylusTempOverride(null)
+                }
+            }
+        }
+
+        // Passive Window.Callback observer inspects raw MotionEvent.BUTTON_STYLUS_PRIMARY during
+        // both hover and contact across S Pen and USI firmware without intercepting InProgressStrokes.
+        DisposableEffect(hostActivity) {
+            val window = hostActivity?.window
+            val original = window?.callback
+            if (window == null || original == null) {
+                onDispose {}
+            } else {
+                val proxy = object : android.view.Window.Callback by original {
+                    private fun inspectMotionEvent(ev: android.view.MotionEvent?) {
+                        if (ev == null || ev.pointerCount <= 0) return
+                        val tool = ev.getToolType(0)
+                        val isStylus = tool == android.view.MotionEvent.TOOL_TYPE_STYLUS ||
+                            tool == android.view.MotionEvent.TOOL_TYPE_ERASER
+                        if (!isStylus) return
+                        val btnPrimary = (ev.buttonState and android.view.MotionEvent.BUTTON_STYLUS_PRIMARY) != 0
+                        rawStylusButtonDown = btnPrimary
+                        val localX = ev.x - canvasWindowTopLeft.x
+                        val localY = ev.y - canvasWindowTopLeft.y
+                        val inside = localX in 0f..canvasWindowSize.width.toFloat() &&
+                            localY in 0f..canvasWindowSize.height.toFloat()
+                        if (inside || !btnPrimary) {
+                            handleStylusSideButtonEdge(
+                                isStylusPresent = true,
+                                isButtonPressed = btnPrimary,
+                                anchorPos = Offset(
+                                    localX.coerceIn(0f, canvasWindowSize.width.toFloat().coerceAtLeast(1f)),
+                                    localY.coerceIn(0f, canvasWindowSize.height.toFloat().coerceAtLeast(1f))
+                                )
+                            )
+                        }
+                    }
+
+                    override fun dispatchTouchEvent(event: android.view.MotionEvent?): Boolean {
+                        inspectMotionEvent(event)
+                        return original.dispatchTouchEvent(event)
+                    }
+
+                    override fun dispatchGenericMotionEvent(event: android.view.MotionEvent?): Boolean {
+                        inspectMotionEvent(event)
+                        return original.dispatchGenericMotionEvent(event)
+                    }
+                }
+                window.callback = proxy
+                onDispose {
+                    if (window.callback === proxy) {
+                        window.callback = original
+                    }
+                }
+            }
+        }
+
+        val blocksTakePriority = (activeToolMode == ActiveToolMode.INTERACT) ||
+            (stylusOnlyMode && touchInteractingWithBlock)
+        val allowWetInk = activeToolMode == ActiveToolMode.BRUSH &&
+            !wetInkTemporarilyBlocked &&
+            !blocksTakePriority
+        val latestAllowWetInk by rememberUpdatedState(allowWetInk)
+
+        val pointerToDocMatrix = remember(
+            layout.docOriginXPx,
+            layout.docOriginYPx,
+            layout.effectiveScalePxPerPt
+        ) {
+            ViewportTransform.buildComposePointerToDocMatrix(
+                docOriginXPx = layout.docOriginXPx,
+                docOriginYPx = layout.docOriginYPx,
+                scalePxPerPt = layout.effectiveScalePxPerPt
+            )
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .onGloballyPositioned { coords ->
+                    canvasWindowTopLeft = coords.boundsInWindow().topLeft
+                    canvasWindowSize = coords.size
+                }
+                .pointerInput(Unit) {
+                    awaitEachGesture {
+                        val firstEvent = awaitPointerEvent(PointerEventPass.Initial)
+
+                        // Stylus hover/enter immediately exits finger-block mode and updates side-button state
+                        val anyStylusPointer = firstEvent.changes.any { it.type == PointerType.Stylus }
+                        if (anyStylusPointer && touchInteractingWithBlock) {
+                            touchInteractingWithBlock = false
+                        }
+                        handleStylusSideButtonEdge(
+                            isStylusPresent = anyStylusPointer,
+                            isButtonPressed = rawStylusButtonDown || firstEvent.buttons.isSecondaryPressed,
+                            anchorPos = firstEvent.changes.firstOrNull { it.type == PointerType.Stylus }?.position
+                        )
+
+                        if (firstEvent.type != PointerEventType.Press) {
+                            return@awaitEachGesture
+                        }
+
+                        val firstChanges = firstEvent.changes.filter { it.pressed }
+                        if (firstChanges.isEmpty()) return@awaitEachGesture
+
+                        val firstPointer = firstChanges.first()
+                        if (firstPointer.type == PointerType.Stylus) {
+                            touchInteractingWithBlock = false
+                        }
+
+                        val hitBlockEntry = if (firstChanges.size == 1) {
+                            blockScreenBounds.entries.firstOrNull { (_, rect) ->
+                                rect.contains(firstPointer.position)
+                            }
+                        } else null
+
+                        // In Stylus-Only Mode, a finger touching inside a block enables direct interaction
+                        if (latestStylusOnly &&
+                            firstChanges.size == 1 &&
+                            firstPointer.type == PointerType.Touch &&
+                            hitBlockEntry != null &&
+                            latestToolMode != ActiveToolMode.INTERACT
+                        ) {
+                            touchInteractingWithBlock = true
+                            latestOnSelectBlock(hitBlockEntry.key)
+                            wetInkTemporarilyBlocked = true
+                            return@awaitEachGesture
+                        }
+
+                        // In INTERACT mode or active touch-block mode, let single-pointer events reach blocks
+                        if ((latestToolMode == ActiveToolMode.INTERACT ||
+                                (latestStylusOnly && touchInteractingWithBlock && firstPointer.type == PointerType.Touch)) &&
+                            firstChanges.size == 1
+                        ) {
+                            if (hitBlockEntry == null) {
+                                latestOnSelectBlock(null)
+                                if (latestStylusOnly && firstPointer.type == PointerType.Touch) {
+                                    touchInteractingWithBlock = false
+                                }
+                            } else {
+                                return@awaitEachGesture
+                            }
+                        }
+
+                        // Check Lasso transform hits when selection is active
+                        val curLassoPageId = latestLassoPageId
+                        val curSelBounds = latestSelectionBoundsPt
+                        val selMetric = curLassoPageId?.let { pid ->
+                            latestLayout.pages.firstOrNull { it.page.id == pid }
+                        }
+                        var hitLassoCorner: LassoResizeCorner? = null
+                        var hitInsideLassoBounds = false
+
+                        if (firstChanges.size == 1 &&
+                            curSelBounds != null &&
+                            selMetric != null &&
+                            latestSelectedStrokeIds.isNotEmpty()
+                        ) {
+                            hitLassoCorner = LassoHitTester.hitCornerHandle(
+                                tapViewportPx = firstPointer.position,
+                                metric = selMetric,
+                                boundsPt = curSelBounds,
+                                scalePxPerPt = latestLayout.effectiveScalePxPerPt,
+                                hitRadiusPx = lassoHandleHitRadiusPx
+                            )
+                            val scale = latestLayout.effectiveScalePxPerPt.coerceAtLeast(1e-4f)
+                            val tapLocalPt = Point2D(
+                                x = (firstPointer.position.x - selMetric.originXPx) / scale,
+                                y = (firstPointer.position.y - selMetric.originYPx) / scale
+                            )
+                            hitInsideLassoBounds = hitLassoCorner == null &&
+                                LassoHitTester.isInsideBounds(tapLocalPt, curSelBounds)
+
+                            // Tapping outside an active Lasso selection clears it immediately unless starting another tool directly
+                            if (!hitInsideLassoBounds && hitLassoCorner == null && latestToolMode != ActiveToolMode.LASSO) {
+                                latestOnClearLasso()
+                            }
+                        }
+
+                        val sideBtnEraser = firstPointer.type == PointerType.Stylus &&
+                            (rawStylusButtonDown || firstEvent.buttons.isSecondaryPressed) &&
+                            latestStylusButtonAction == StylusButtonAction.HOLD_TO_ERASE
+                        val sideBtnLasso = firstPointer.type == PointerType.Stylus &&
+                            (rawStylusButtonDown || firstEvent.buttons.isSecondaryPressed) &&
+                            latestStylusButtonAction == StylusButtonAction.LASSO_SELECT
+
+                        var activeMode = when {
+                            firstChanges.size >= 2 -> GestureClassification.PAN_ZOOM
+                            hitLassoCorner != null -> GestureClassification.LASSO_RESIZE
+                            hitInsideLassoBounds -> GestureClassification.LASSO_MOVE
+                            firstPointer.type == PointerType.Eraser ||
+                                sideBtnEraser ||
+                                latestToolMode == ActiveToolMode.ERASER -> GestureClassification.ERASE
+                            (sideBtnLasso || latestToolMode == ActiveToolMode.LASSO) &&
+                                (!latestStylusOnly || firstPointer.type == PointerType.Stylus) ->
+                                GestureClassification.LASSO_DRAW
+                            latestStylusOnly && firstPointer.type == PointerType.Touch ->
+                                GestureClassification.PAN_ONLY
+                            latestToolMode == ActiveToolMode.INTERACT -> GestureClassification.PAN_ONLY
+                            else -> GestureClassification.INK_DRAW
+                        }
+
+                        if (activeMode != GestureClassification.INK_DRAW) {
+                            wetInkTemporarilyBlocked = true
+                            firstChanges.forEach { it.consume() }
+                        }
+
+                        val initialPressPos = firstPointer.position
+                        var maxTravelSq = 0f
+                        var lassoDrawMetric: PageLayoutMetric? = null
+                        var lastEraseViewportPx: Offset? = null
+
+                        when (activeMode) {
+                            GestureClassification.ERASE -> {
+                                val pt = firstPointer.position
+                                latestOnStartErase()
+                                lastEraseViewportPx = pt
+                                eraserCursorViewportPx = pt
+                                dispatchEraseSegment(
+                                    layout = latestLayout,
+                                    startScreenPx = pt,
+                                    endScreenPx = pt,
+                                    onEraseSegment = latestOnEraseSegment
+                                )
+                            }
+                            GestureClassification.LASSO_DRAW -> {
+                                lassoDrawMetric = InkCanvasGeometry.findPageMetricForScreenPoint(latestLayout, firstPointer.position)
+                                if (lassoDrawMetric != null) {
+                                    activeLassoPolygonViewportPx = listOf(firstPointer.position)
+                                } else {
+                                    activeMode = GestureClassification.PAN_ONLY
+                                }
+                            }
+                            GestureClassification.LASSO_MOVE -> {
+                                lassoDragOffsetPt = Offset.Zero
+                            }
+                            GestureClassification.LASSO_RESIZE -> {
+                                lassoPreviewResizeBoundsPt = curSelBounds
+                            }
+                            else -> Unit
+                        }
+
+                        try {
+                            while (true) {
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                val stylusPresentNow = event.changes.any { it.type == PointerType.Stylus }
+                                handleStylusSideButtonEdge(
+                                    isStylusPresent = stylusPresentNow,
+                                    isButtonPressed = rawStylusButtonDown || event.buttons.isSecondaryPressed,
+                                    anchorPos = event.changes.firstOrNull { it.type == PointerType.Stylus }?.position
+                                )
+
+                                val pressed = event.changes.filter { it.pressed }
+                                if (pressed.isEmpty()) break
+
+                                if (pressed.size >= 2 && activeMode != GestureClassification.PAN_ZOOM) {
+                                    if (activeMode == GestureClassification.ERASE) {
+                                        latestOnFinishErase()
+                                        eraserCursorViewportPx = null
+                                    }
+                                    activeLassoPolygonViewportPx = emptyList()
+                                    lassoDragOffsetPt = Offset.Zero
+                                    lassoPreviewResizeBoundsPt = null
+                                    activeMode = GestureClassification.PAN_ZOOM
+                                    wetInkTemporarilyBlocked = true
+                                }
+
+                                val ch = pressed.first()
+                                val travelDx = ch.position.x - initialPressPos.x
+                                val travelDy = ch.position.y - initialPressPos.y
+                                maxTravelSq = maxOf(maxTravelSq, travelDx * travelDx + travelDy * travelDy)
+
+                                when (activeMode) {
+                                    GestureClassification.PAN_ZOOM -> {
+                                        val zoomDelta = event.calculateZoom()
+                                        val panDelta = event.calculatePan()
+                                        val centroid = event.calculateCentroid(useCurrent = false)
+                                        val prevZoom = userZoom
+                                        val nextZoom = (prevZoom * zoomDelta)
+                                            .coerceIn(ViewportTransform.MIN_ZOOM, ViewportTransform.MAX_ZOOM)
+                                        val zoomRatio = nextZoom / prevZoom.coerceAtLeast(1e-4f)
+
+                                        val currentScale = latestLayout.effectiveScalePxPerPt
+                                        val nextScale = currentScale * zoomRatio
+
+                                        if (centroid != Offset.Unspecified) {
+                                            val centerOffset = centroid.x - (viewportWidthPx * 0.5f)
+                                            panXPx = (panXPx - centerOffset) * zoomRatio + centerOffset + panDelta.x
+                                            val curScrollPx = scrollYPt * currentScale
+                                            val newScrollPx = (curScrollPx + centroid.y) * zoomRatio - centroid.y - panDelta.y
+                                            scrollYPt = (newScrollPx / nextScale.coerceAtLeast(1e-4f))
+                                                .coerceIn(0f, latestMaxScrollYPt)
+                                        } else {
+                                            panXPx += panDelta.x
+                                            scrollYPt = (scrollYPt - panDelta.y / nextScale.coerceAtLeast(1e-4f))
+                                                .coerceIn(0f, latestMaxScrollYPt)
+                                        }
+
+                                        userZoom = nextZoom
+                                        val maxPanX = ((latestLayout.maxPageWidthPx * zoomRatio - viewportWidthPx) * 0.5f + horizontalPaddingPx)
+                                            .coerceAtLeast(0f)
+                                        panXPx = if (nextZoom <= 1.02f) 0f else panXPx.coerceIn(-maxPanX, maxPanX)
+
+                                        pressed.forEach { it.consume() }
+                                    }
+                                    GestureClassification.PAN_ONLY -> {
+                                        val delta = ch.position - ch.previousPosition
+                                        val scale = latestLayout.effectiveScalePxPerPt.coerceAtLeast(1e-4f)
+                                        scrollYPt = (scrollYPt - delta.y / scale)
+                                            .coerceIn(0f, latestMaxScrollYPt)
+                                        val maxPanX = ((latestLayout.maxPageWidthPx - viewportWidthPx) * 0.5f + horizontalPaddingPx)
+                                            .coerceAtLeast(0f)
+                                        panXPx = if (userZoom <= 1.02f) 0f else (panXPx + delta.x).coerceIn(-maxPanX, maxPanX)
+                                        pressed.forEach { it.consume() }
+                                    }
+                                    GestureClassification.ERASE -> {
+                                        val curr = ch.position
+                                        val prev = lastEraseViewportPx ?: ch.previousPosition
+                                        eraserCursorViewportPx = curr
+                                        dispatchEraseSegment(
+                                            layout = latestLayout,
+                                            startScreenPx = prev,
+                                            endScreenPx = curr,
+                                            onEraseSegment = latestOnEraseSegment
+                                        )
+                                        lastEraseViewportPx = curr
+                                        pressed.forEach { it.consume() }
+                                    }
+                                    GestureClassification.LASSO_DRAW -> {
+                                        val prevPt = activeLassoPolygonViewportPx.lastOrNull()
+                                        if (prevPt == null ||
+                                            kotlin.math.hypot(ch.position.x - prevPt.x, ch.position.y - prevPt.y) >= 6f
+                                        ) {
+                                            activeLassoPolygonViewportPx = activeLassoPolygonViewportPx + ch.position
+                                        }
+                                        pressed.forEach { it.consume() }
+                                    }
+                                    GestureClassification.LASSO_MOVE -> {
+                                        val delta = ch.position - ch.previousPosition
+                                        val scale = latestLayout.effectiveScalePxPerPt.coerceAtLeast(1e-4f)
+                                        lassoDragOffsetPt = Offset(
+                                            x = lassoDragOffsetPt.x + delta.x / scale,
+                                            y = lassoDragOffsetPt.y + delta.y / scale
+                                        )
+                                        pressed.forEach { it.consume() }
+                                    }
+                                    GestureClassification.LASSO_RESIZE -> {
+                                        val orig = curSelBounds
+                                        val metric = selMetric
+                                        val corner = hitLassoCorner
+                                        if (orig != null && metric != null && corner != null) {
+                                            lassoPreviewResizeBoundsPt = computeResizedLassoBounds(
+                                                orig = orig,
+                                                corner = corner,
+                                                pointerScreenPx = ch.position,
+                                                metric = metric,
+                                                scalePxPerPt = latestLayout.effectiveScalePxPerPt
+                                            )
+                                        }
+                                        pressed.forEach { it.consume() }
+                                    }
+                                    GestureClassification.INK_DRAW -> {
+                                        // Unconsumed so InProgressStrokes handles low-latency wet ink
+                                    }
+                                }
+                            }
+                        } finally {
+                            when (activeMode) {
+                                GestureClassification.ERASE -> {
+                                    latestOnFinishErase()
+                                    eraserCursorViewportPx = null
+                                }
+                                GestureClassification.LASSO_DRAW -> {
+                                    val poly = activeLassoPolygonViewportPx
+                                    val metric = lassoDrawMetric
+                                    activeLassoPolygonViewportPx = emptyList()
+                                    if (maxTravelSq <= tapSlopPx * tapSlopPx) {
+                                        latestOnClearLasso()
+                                    } else if (poly.size >= 3 && metric != null) {
+                                        val scale = latestLayout.effectiveScalePxPerPt.coerceAtLeast(1e-4f)
+                                        val polyPt = poly.map { pt ->
+                                            Point2D(
+                                                x = (pt.x - metric.originXPx) / scale,
+                                                y = (pt.y - metric.originYPx) / scale
+                                            )
+                                        }
+                                        latestOnLassoPolygon(metric.page.id, polyPt)
+                                    }
+                                }
+                                GestureClassification.LASSO_MOVE -> {
+                                    val deltaPt = lassoDragOffsetPt
+                                    lassoDragOffsetPt = Offset.Zero
+                                    if (abs(deltaPt.x) > 0.5f || abs(deltaPt.y) > 0.5f) {
+                                        latestOnLassoMove(deltaPt.x, deltaPt.y)
+                                    }
+                                }
+                                GestureClassification.LASSO_RESIZE -> {
+                                    val before = curSelBounds
+                                    val after = lassoPreviewResizeBoundsPt
+                                    lassoPreviewResizeBoundsPt = null
+                                    if (before != null && after != null && before != after) {
+                                        latestOnLassoResize(before, after)
+                                    }
+                                }
+                                GestureClassification.PAN_ONLY -> {
+                                    if (hitBlockEntry == null &&
+                                        maxTravelSq <= tapSlopPx * tapSlopPx &&
+                                        (latestToolMode == ActiveToolMode.INTERACT || latestTapJumpAudio)
+                                    ) {
+                                        val metric = InkCanvasGeometry.findPageMetricForScreenPoint(latestLayout, initialPressPos)
+                                        if (metric != null) {
+                                            val scale = latestLayout.effectiveScalePxPerPt.coerceAtLeast(1e-4f)
+                                            val tapPt = Offset(
+                                                x = (initialPressPos.x - metric.originXPx) / scale,
+                                                y = (initialPressPos.y - metric.originYPx) / scale
+                                            )
+                                            latestOnTapStroke(metric.page.id, tapPt)
+                                        }
+                                    }
+                                }
+                                GestureClassification.INK_DRAW -> {
+                                    if (hitBlockEntry == null &&
+                                        maxTravelSq <= tapSlopPx * tapSlopPx &&
+                                        latestTapJumpAudio
+                                    ) {
+                                        val metric = InkCanvasGeometry.findPageMetricForScreenPoint(latestLayout, initialPressPos)
+                                        if (metric != null) {
+                                            val scale = latestLayout.effectiveScalePxPerPt.coerceAtLeast(1e-4f)
+                                            val tapPt = Offset(
+                                                x = (initialPressPos.x - metric.originXPx) / scale,
+                                                y = (initialPressPos.y - metric.originYPx) / scale
+                                            )
+                                            latestOnTapStroke(metric.page.id, tapPt)
+                                        }
+                                    }
+                                }
+                                else -> Unit
+                            }
+                            wetInkTemporarilyBlocked = false
+                        }
+                    }
+                }
+        ) {
+            // PASS 1 + PASS 2: Paper Background + Templates + Highlighter Strokes
+            Canvas(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .zIndex(0f)
+            ) {
+                val nativeCanvas = drawContext.canvas.nativeCanvas
+                val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = 0x22888888
+                    style = Paint.Style.STROKE
+                    strokeWidth = 1.5f
+                }
+
+                for (metric in visibleMetrics) {
+                    val template = metric.page.templateOverride ?: defaultTemplate
+                    val theme = metric.page.paperThemeOverride ?: defaultPaperTheme
+                    val palette = PaperTemplateRenderer.resolvePalette(
+                        theme = theme,
+                        systemInDarkTheme = systemDark,
+                        amoledDarkPaper = amoledDarkPaper
+                    )
+
+                    nativeCanvas.withSave {
+                        nativeCanvas.translate(metric.originXPx, metric.originYPx)
+                        val pdfIdx = metric.page.backgroundPdfPageIndex
+                        if (pdfIdx != null) {
+                            val placeholderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                                style = Paint.Style.FILL
+                                color = if (palette.isDarkPaper) 0xFF1C1E26.toInt() else 0xFFF4F6FA.toInt()
+                            }
+                            val pdfBitmap = pdfPageBitmaps[pdfIdx]
+                            if (pdfBitmap != null && !pdfBitmap.isRecycled) {
+                                val bmpPaint = Paint(Paint.FILTER_BITMAP_FLAG).apply {
+                                    if (invertPdfInDarkPaper && palette.isDarkPaper) {
+                                        colorFilter = PdfBackgroundRenderer.luminanceInversionColorFilter
+                                    }
+                                }
+                                nativeCanvas.drawBitmap(
+                                    pdfBitmap,
+                                    null,
+                                    RectF(0f, 0f, metric.widthPx, metric.heightPx),
+                                    bmpPaint
+                                )
+                            } else {
+                                nativeCanvas.drawRect(0f, 0f, metric.widthPx, metric.heightPx, placeholderPaint)
+                            }
+                        } else {
+                            PaperTemplateRenderer.drawTemplateOnNativeCanvas(
+                                canvas = nativeCanvas,
+                                widthPt = metric.page.widthPt,
+                                heightPt = metric.page.heightPt,
+                                scalePxPerPt = layout.effectiveScalePxPerPt,
+                                template = template,
+                                palette = palette
+                            )
+                        }
+                        if (pageMode == PageMode.PAGED) {
+                            nativeCanvas.drawRect(0f, 0f, metric.widthPx, metric.heightPx, borderPaint)
+                        }
+                    }
+
+                    val highlighters = strokesByPage[metric.page.id]
+                        .orEmpty()
+                        .filter { it.toolType.isHighlighter }
+
+                    if (highlighters.isNotEmpty()) {
+                        val strokeToScreen = android.graphics.Matrix().apply {
+                            setScale(layout.effectiveScalePxPerPt, layout.effectiveScalePxPerPt)
+                            postTranslate(metric.originXPx, metric.originYPx)
+                        }
+                        nativeCanvas.withSave {
+                            nativeCanvas.clipRect(
+                                metric.originXPx,
+                                metric.originYPx,
+                                metric.rightPx,
+                                metric.bottomPx
+                            )
+                            val layerPaint = Paint().apply {
+                                alpha = if (palette.isDarkPaper) 215 else 255
+                            }
+                            val layerId = nativeCanvas.saveLayer(
+                                metric.originXPx,
+                                metric.originYPx,
+                                metric.rightPx,
+                                metric.bottomPx,
+                                layerPaint
+                            )
+                            try {
+                                for (item in highlighters) {
+                                    val renderStroke = resolveAdaptedStroke(
+                                        item = item,
+                                        isDarkPaper = palette.isDarkPaper,
+                                        cache = adaptedStrokeCache
+                                    )
+                                    val itemMatrix = applyStrokePreviewTransform(
+                                        baseMatrix = strokeToScreen,
+                                        isSelected = item.id in selectedStrokeIds && metric.page.id == lassoPageId,
+                                        dragOffsetPt = lassoDragOffsetPt,
+                                        origBoundsPt = selectionBoundsPt,
+                                        previewResizeBoundsPt = lassoPreviewResizeBoundsPt,
+                                        scalePxPerPt = layout.effectiveScalePxPerPt
+                                    )
+                                    if (item.id in highlightedAudioStrokeIds) {
+                                        drawAudioHalo(
+                                            nativeCanvas = nativeCanvas,
+                                            renderer = canvasStrokeRenderer,
+                                            item = item,
+                                            haloColorArgb = audioHighlightColorArgb,
+                                            matrix = itemMatrix
+                                        )
+                                    }
+                                    nativeCanvas.withSave {
+                                        canvasStrokeRenderer.draw(
+                                            canvas = nativeCanvas,
+                                            stroke = renderStroke,
+                                            strokeToScreenTransform = itemMatrix
+                                        )
+                                    }
+                                }
+                            } finally {
+                                nativeCanvas.restoreToCount(layerId)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // PASS 3: Rich Content Blocks (FLOW blocks first, then FLOATING sorted by zIndex)
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .zIndex(1f)
+            ) {
+                for (metric in visibleMetrics) {
+                    val pageBlocks = blocksByPage[metric.page.id].orEmpty()
+                    if (pageBlocks.isEmpty()) continue
+
+                    val theme = metric.page.paperThemeOverride ?: defaultPaperTheme
+                    val isDarkPaper = PaperTemplateRenderer.resolvePalette(
+                        theme = theme,
+                        systemInDarkTheme = systemDark,
+                        amoledDarkPaper = amoledDarkPaper
+                    ).isDarkPaper
+
+                    val flowBlocks = pageBlocks.filter {
+                        it.placement == BlockPlacement.FLOW && it.type != ContentBlockType.AUDIO_MARKER
+                    }.sortedBy { it.zIndex }
+                    val floatingBlocks = pageBlocks.filter {
+                        it.placement == BlockPlacement.FLOATING && it.type != ContentBlockType.AUDIO_MARKER
+                    }.sortedBy { it.zIndex }
+
+                    val marginPx = 24f * layout.effectiveScalePxPerPt
+                    val flowWidthDp = with(density) {
+                        ((metric.page.widthPt - 48f).coerceAtLeast(120f) * layout.effectiveScalePxPerPt).toDp()
+                    }
+
+                    // FLOW blocks container inside page top/side margins
+                    if (flowBlocks.isNotEmpty()) {
+                        Column(
+                            modifier = Modifier
+                                .offset {
+                                    IntOffset(
+                                        x = (metric.originXPx + marginPx).roundToInt(),
+                                        y = (metric.originYPx + marginPx).roundToInt()
+                                    )
+                                }
+                                .width(flowWidthDp),
+                            verticalArrangement = Arrangement.spacedBy(
+                                with(density) { (12f * layout.effectiveScalePxPerPt).toDp() }
+                            )
+                        ) {
+                            flowBlocks.forEach { block ->
+                                PageBlockItem(
+                                    block = block,
+                                    metric = metric,
+                                    scalePxPerPt = layout.effectiveScalePxPerPt,
+                                    isDarkPaper = isDarkPaper,
+                                    selectedBlockId = selectedBlockId,
+                                    isInteractive = blocksTakePriority,
+                                    smartLinksEnabled = smartLinksEnabled,
+                                    onSmartLinkError = onSmartLinkError,
+                                    boundsOrigin = Offset(metric.originXPx + marginPx, metric.originYPx + marginPx),
+                                    blockScreenBounds = blockScreenBounds,
+                                    onSelectBlock = onSelectBlock,
+                                    onToggleBlockEditRaw = onToggleBlockEditRaw,
+                                    onUpdateBlockRawContent = onUpdateBlockRawContent,
+                                    onToggleBlockTaskCheckbox = onToggleBlockTaskCheckbox,
+                                    onToggleBlockPlacement = onToggleBlockPlacement,
+                                    onBringBlockToFront = onBringBlockToFront,
+                                    onCropImageBlock = onCropImageBlock,
+                                    onRotateImageBlock = onRotateImageBlock,
+                                    onDuplicateBlock = onDuplicateBlock,
+                                    onDeleteBlock = onDeleteBlock,
+                                    onCommitBlockTransform = onCommitBlockTransform,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                        }
+                    }
+
+                    // FLOATING blocks container anchored to page origin
+                    if (floatingBlocks.isNotEmpty()) {
+                        Box(
+                            modifier = Modifier.offset {
+                                IntOffset(
+                                    x = metric.originXPx.roundToInt(),
+                                    y = metric.originYPx.roundToInt()
+                                )
+                            }
+                        ) {
+                            floatingBlocks.forEach { block ->
+                                PageBlockItem(
+                                    block = block,
+                                    metric = metric,
+                                    scalePxPerPt = layout.effectiveScalePxPerPt,
+                                    isDarkPaper = isDarkPaper,
+                                    selectedBlockId = selectedBlockId,
+                                    isInteractive = blocksTakePriority,
+                                    smartLinksEnabled = smartLinksEnabled,
+                                    onSmartLinkError = onSmartLinkError,
+                                    boundsOrigin = Offset(metric.originXPx, metric.originYPx),
+                                    blockScreenBounds = blockScreenBounds,
+                                    onSelectBlock = onSelectBlock,
+                                    onToggleBlockEditRaw = onToggleBlockEditRaw,
+                                    onUpdateBlockRawContent = onUpdateBlockRawContent,
+                                    onToggleBlockTaskCheckbox = onToggleBlockTaskCheckbox,
+                                    onToggleBlockPlacement = onToggleBlockPlacement,
+                                    onBringBlockToFront = onBringBlockToFront,
+                                    onCropImageBlock = onCropImageBlock,
+                                    onRotateImageBlock = onRotateImageBlock,
+                                    onDuplicateBlock = onDuplicateBlock,
+                                    onDeleteBlock = onDeleteBlock,
+                                    onCommitBlockTransform = onCommitBlockTransform
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // PASS 4: Opaque Ink Strokes (drawn ON TOP of Content Blocks so annotations sit cleanly above)
+            Canvas(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .zIndex(2f)
+            ) {
+                val nativeCanvas = drawContext.canvas.nativeCanvas
+                for (metric in visibleMetrics) {
+                    val opaqueStrokes = strokesByPage[metric.page.id]
+                        .orEmpty()
+                        .filterNot { it.toolType.isHighlighter }
+                    if (opaqueStrokes.isEmpty()) continue
+
+                    val theme = metric.page.paperThemeOverride ?: defaultPaperTheme
+                    val palette = PaperTemplateRenderer.resolvePalette(
+                        theme = theme,
+                        systemInDarkTheme = systemDark,
+                        amoledDarkPaper = amoledDarkPaper
+                    )
+                    val strokeToScreen = android.graphics.Matrix().apply {
+                        setScale(layout.effectiveScalePxPerPt, layout.effectiveScalePxPerPt)
+                        postTranslate(metric.originXPx, metric.originYPx)
+                    }
+
+                    nativeCanvas.withSave {
+                        nativeCanvas.clipRect(
+                            metric.originXPx,
+                            metric.originYPx,
+                            metric.rightPx,
+                            metric.bottomPx
+                        )
+                        for (item in opaqueStrokes) {
+                            val renderStroke = resolveAdaptedStroke(
+                                item = item,
+                                isDarkPaper = palette.isDarkPaper,
+                                cache = adaptedStrokeCache
+                            )
+                            val itemMatrix = applyStrokePreviewTransform(
+                                baseMatrix = strokeToScreen,
+                                isSelected = item.id in selectedStrokeIds && metric.page.id == lassoPageId,
+                                dragOffsetPt = lassoDragOffsetPt,
+                                origBoundsPt = selectionBoundsPt,
+                                previewResizeBoundsPt = lassoPreviewResizeBoundsPt,
+                                scalePxPerPt = layout.effectiveScalePxPerPt
+                            )
+                            if (item.id in highlightedAudioStrokeIds) {
+                                drawAudioHalo(
+                                    nativeCanvas = nativeCanvas,
+                                    renderer = canvasStrokeRenderer,
+                                    item = item,
+                                    haloColorArgb = audioHighlightColorArgb,
+                                    matrix = itemMatrix
+                                )
+                            }
+                            nativeCanvas.withSave {
+                                canvasStrokeRenderer.draw(
+                                    canvas = nativeCanvas,
+                                    stroke = renderStroke,
+                                    strokeToScreenTransform = itemMatrix
+                                )
+                            }
+                        }
+                    }
+                }
+
+                eraserCursorViewportPx?.let { pos ->
+                    drawCircle(
+                        color = Color(0xFFEF4444).copy(alpha = 0.75f),
+                        radius = eraserRadiusPt * layout.effectiveScalePxPerPt,
+                        center = pos,
+                        style = ComposeStrokeStyle(width = 2.dp.toPx())
+                    )
+                }
+            }
+
+            // Wet-Ink Low-Latency Layer (kept mounted; zIndex yields hit priority to blocks when interacting)
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .zIndex(if (blocksTakePriority) 0.5f else 3f)
+            ) {
+                InProgressStrokes(
+                    defaultBrush = if (allowWetInk) displayBrush else null,
+                    nextBrush = { if (latestAllowWetInk) latestBrush else null },
+                    pointerEventToWorldTransform = pointerToDocMatrix,
+                    maskPath = toolbarMaskPath,
+                    onStrokesFinished = { finished ->
+                        latestOnStrokesFinished(finished, latestLayout)
+                    }
+                )
+            }
+
+            // Lasso polygon & selection overlay
+            val activeSelectionMetric = lassoPageId?.let { pid ->
+                visibleMetrics.firstOrNull { it.page.id == pid }
+            }
+            val displaySelectionBounds = when {
+                lassoPreviewResizeBoundsPt != null -> lassoPreviewResizeBoundsPt
+                selectionBoundsPt != null && lassoDragOffsetPt != Offset.Zero -> Bounds2D(
+                    left = selectionBoundsPt.left + lassoDragOffsetPt.x,
+                    top = selectionBoundsPt.top + lassoDragOffsetPt.y,
+                    right = selectionBoundsPt.right + lassoDragOffsetPt.x,
+                    bottom = selectionBoundsPt.bottom + lassoDragOffsetPt.y
+                )
+                else -> selectionBoundsPt
+            }
+            if (activeLassoPolygonViewportPx.isNotEmpty() || (activeSelectionMetric != null && selectedStrokeIds.isNotEmpty())) {
+                LassoOverlay(
+                    activePolygonScreenPx = activeLassoPolygonViewportPx,
+                    selectionPageMetric = activeSelectionMetric,
+                    selectionBoundsPt = displaySelectionBounds,
+                    scalePxPerPt = layout.effectiveScalePxPerPt,
+                    viewportWidthPx = viewportWidthPx,
+                    selectedCount = selectedStrokeIds.size,
+                    onRecolor = onLassoRecolor,
+                    onDuplicate = onLassoDuplicate,
+                    onDelete = onLassoDelete,
+                    modifier = Modifier.zIndex(4f)
+                )
+            }
+        }
+
+        // Bottom-Left Page HUD + Zoom Reset Pill
+        Row(
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .padding(14.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (pages.isNotEmpty()) {
+                Surface(
+                    onClick = onOpenPageSorter,
+                    shape = MaterialTheme.shapes.small,
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.92f),
+                    tonalElevation = 2.dp
+                ) {
+                    Text(
+                        text = "Page ${currentPageIndex + 1} of ${pages.size}",
+                        style = MaterialTheme.typography.labelMedium,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                    )
+                }
+            }
+
+            if (abs(userZoom - 1.0f) > 0.04f || abs(panXPx) > 8f) {
+                Surface(
+                    onClick = {
+                        userZoom = 1.0f
+                        panXPx = 0f
+                    },
+                    shape = MaterialTheme.shapes.small,
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.94f)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.FitScreen,
+                            contentDescription = "Reset zoom",
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "${(userZoom * 100f).roundToInt()}%",
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                    }
+                }
+            }
+        }
+
+        // "+ Add Page" pill in PAGED mode when scrolled near or past the last page
+        if (pageMode == PageMode.PAGED && pages.isNotEmpty()) {
+            val lastMetric = layout.pages.lastOrNull()
+            if (lastMetric != null && lastMetric.bottomPx <= viewportHeightPx + 120f) {
+                FilledTonalButton(
+                    onClick = onAddPageAtEnd,
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(14.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Add,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = "Add Page",
+                        modifier = Modifier.padding(start = 4.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PageBlockItem(
+    block: ContentBlockEntity,
+    metric: PageLayoutMetric,
+    scalePxPerPt: Float,
+    isDarkPaper: Boolean,
+    selectedBlockId: String?,
+    isInteractive: Boolean,
+    smartLinksEnabled: Boolean,
+    onSmartLinkError: (String) -> Unit,
+    boundsOrigin: Offset,
+    blockScreenBounds: MutableMap<String, Rect>,
+    onSelectBlock: (String?) -> Unit,
+    onToggleBlockEditRaw: (pageId: String, blockId: String) -> Unit,
+    onUpdateBlockRawContent: (pageId: String, blockId: String, newRaw: String) -> Unit,
+    onToggleBlockTaskCheckbox: (pageId: String, blockId: String, sourceLineIndex: Int) -> Unit,
+    onToggleBlockPlacement: (pageId: String, blockId: String) -> Unit,
+    onBringBlockToFront: (pageId: String, blockId: String) -> Unit,
+    onCropImageBlock: (pageId: String, blockId: String) -> Unit,
+    onRotateImageBlock: (pageId: String, blockId: String) -> Unit,
+    onDuplicateBlock: (pageId: String, blockId: String) -> Unit,
+    onDeleteBlock: (pageId: String, blockId: String) -> Unit,
+    onCommitBlockTransform: (pageId: String, blockId: String, xPt: Float, yPt: Float, widthPt: Float, heightPt: Float) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    DisposableEffect(block.id) {
+        onDispose {
+            blockScreenBounds.remove(block.id)
+        }
+    }
+
+    RichContentBlockOverlay(
+        block = block,
+        pageWidthPt = metric.page.widthPt,
+        pageHeightPt = metric.page.heightPt,
+        scalePxPerPt = scalePxPerPt,
+        isDarkPaper = isDarkPaper,
+        isSelected = block.id == selectedBlockId,
+        isInteractive = isInteractive,
+        smartLinksEnabled = smartLinksEnabled,
+        onSmartLinkError = onSmartLinkError,
+        onSelect = { onSelectBlock(block.id) },
+        onToggleEditRaw = { onToggleBlockEditRaw(metric.page.id, block.id) },
+        onRawContentChange = { raw -> onUpdateBlockRawContent(metric.page.id, block.id, raw) },
+        onNormalizeRawLatex = {
+            val norm = AiClipboardNormalizer.normalize(block.rawContent).markdown
+            onUpdateBlockRawContent(metric.page.id, block.id, norm)
+        },
+        onToggleTaskCheckbox = { lineIdx ->
+            onToggleBlockTaskCheckbox(metric.page.id, block.id, lineIdx)
+        },
+        onTogglePlacement = { onToggleBlockPlacement(metric.page.id, block.id) },
+        onBringToFront = { onBringBlockToFront(metric.page.id, block.id) },
+        onCropImage = { onCropImageBlock(metric.page.id, block.id) },
+        onRotateImage = { onRotateImageBlock(metric.page.id, block.id) },
+        onDuplicate = { onDuplicateBlock(metric.page.id, block.id) },
+        onDelete = { onDeleteBlock(metric.page.id, block.id) },
+        onTransformCommitted = { x, y, w, h ->
+            onCommitBlockTransform(metric.page.id, block.id, x, y, w, h)
+        },
+        modifier = modifier.onGloballyPositioned { coords ->
+            blockScreenBounds[block.id] = coords.boundsInParent().translate(boundsOrigin)
+        }
+    )
+}
+
+private enum class GestureClassification {
+    INK_DRAW,
+    PAN_ONLY,
+    PAN_ZOOM,
+    ERASE,
+    LASSO_DRAW,
+    LASSO_MOVE,
+    LASSO_RESIZE
+}
+
+private fun computeResizedLassoBounds(
+    orig: Bounds2D,
+    corner: LassoResizeCorner,
+    pointerScreenPx: Offset,
+    metric: PageLayoutMetric,
+    scalePxPerPt: Float
+): Bounds2D {
+    val scale = scalePxPerPt.coerceAtLeast(1e-4f)
+    val ptX = (pointerScreenPx.x - metric.originXPx) / scale
+    val ptY = (pointerScreenPx.y - metric.originYPx) / scale
+    val w0 = orig.width.coerceAtLeast(1f)
+    val h0 = orig.height.coerceAtLeast(1f)
+    val minEdge = com.notebringer.app.data.ink.LassoEngine.MIN_SELECTION_EDGE_PT
+    val minScale = maxOf(minEdge / w0, minEdge / h0)
+
+    return when (corner) {
+        LassoResizeCorner.BOTTOM_RIGHT -> {
+            val anchorX = orig.left
+            val anchorY = orig.top
+            val propScale = maxOf((ptX - anchorX) / w0, (ptY - anchorY) / h0).coerceIn(minScale, 4f)
+            Bounds2D(anchorX, anchorY, anchorX + w0 * propScale, anchorY + h0 * propScale)
+        }
+        LassoResizeCorner.TOP_LEFT -> {
+            val anchorX = orig.right
+            val anchorY = orig.bottom
+            val propScale = maxOf((anchorX - ptX) / w0, (anchorY - ptY) / h0).coerceIn(minScale, 4f)
+            Bounds2D(anchorX - w0 * propScale, anchorY - h0 * propScale, anchorX, anchorY)
+        }
+        LassoResizeCorner.TOP_RIGHT -> {
+            val anchorX = orig.left
+            val anchorY = orig.bottom
+            val propScale = maxOf((ptX - anchorX) / w0, (anchorY - ptY) / h0).coerceIn(minScale, 4f)
+            Bounds2D(anchorX, anchorY - h0 * propScale, anchorX + w0 * propScale, anchorY)
+        }
+        LassoResizeCorner.BOTTOM_LEFT -> {
+            val anchorX = orig.right
+            val anchorY = orig.top
+            val propScale = maxOf((anchorX - ptX) / w0, (ptY - anchorY) / h0).coerceIn(minScale, 4f)
+            Bounds2D(anchorX - w0 * propScale, anchorY, anchorX, anchorY + h0 * propScale)
+        }
+    }
+}
+
+private fun applyStrokePreviewTransform(
+    baseMatrix: android.graphics.Matrix,
+    isSelected: Boolean,
+    dragOffsetPt: Offset,
+    origBoundsPt: Bounds2D?,
+    previewResizeBoundsPt: Bounds2D?,
+    scalePxPerPt: Float
+): android.graphics.Matrix {
+    if (!isSelected) return baseMatrix
+    if (dragOffsetPt != Offset.Zero) {
+        return android.graphics.Matrix(baseMatrix).apply {
+            postTranslate(dragOffsetPt.x * scalePxPerPt, dragOffsetPt.y * scalePxPerPt)
+        }
+    }
+    if (origBoundsPt != null && previewResizeBoundsPt != null) {
+        val sx = previewResizeBoundsPt.width / origBoundsPt.width.coerceAtLeast(1f)
+        val sy = previewResizeBoundsPt.height / origBoundsPt.height.coerceAtLeast(1f)
+        return android.graphics.Matrix().apply {
+            setTranslate(-origBoundsPt.left, -origBoundsPt.top)
+            postScale(sx, sy)
+            postTranslate(previewResizeBoundsPt.left, previewResizeBoundsPt.top)
+            postConcat(baseMatrix)
+        }
+    }
+    return baseMatrix
+}
+
+private fun drawAudioHalo(
+    nativeCanvas: android.graphics.Canvas,
+    renderer: CanvasStrokeRenderer,
+    item: PersistedStroke,
+    haloColorArgb: Int,
+    matrix: android.graphics.Matrix
+) {
+    val haloSize = (item.sizePt + 5f).coerceIn(3f, InkBrushFactory.MAX_BRUSH_SIZE_PT)
+    val haloBrush = InkBrushFactory.createBrush(
+        toolType = item.toolType,
+        colorArgb = haloColorArgb,
+        sizePt = haloSize,
+        opacity = 0.42f,
+        epsilon = item.epsilon
+    )
+    val haloStroke = item.stroke.copy(brush = haloBrush)
+    nativeCanvas.withSave {
+        renderer.draw(nativeCanvas, haloStroke, matrix)
+    }
+}
+
+private fun dispatchEraseSegment(
+    layout: DocumentLayoutSnapshot,
+    startScreenPx: Offset,
+    endScreenPx: Offset,
+    onEraseSegment: (pageId: String, startPagePt: Offset, endPagePt: Offset) -> Unit
+) {
+    val targetMetric = InkCanvasGeometry.findPageMetricForScreenPoint(layout, endScreenPx) ?: return
+    val scale = layout.effectiveScalePxPerPt.coerceAtLeast(1e-4f)
+    val startLocalPt = Offset(
+        x = (startScreenPx.x - targetMetric.originXPx) / scale,
+        y = (startScreenPx.y - targetMetric.originYPx) / scale
+    )
+    val endLocalPt = Offset(
+        x = (endScreenPx.x - targetMetric.originXPx) / scale,
+        y = (endScreenPx.y - targetMetric.originYPx) / scale
+    )
+    onEraseSegment(targetMetric.page.id, startLocalPt, endLocalPt)
+}
+
+private fun resolveAdaptedStroke(
+    item: PersistedStroke,
+    isDarkPaper: Boolean,
+    cache: MutableMap<Pair<String, Boolean>, Stroke>
+): Stroke {
+    val key = item.id to isDarkPaper
+    cache[key]?.let { return it }
+    val adapted = InkBrushFactory.adaptStrokeForPaper(item, isDarkPaper)
+    cache[key] = adapted
+    return adapted
+}

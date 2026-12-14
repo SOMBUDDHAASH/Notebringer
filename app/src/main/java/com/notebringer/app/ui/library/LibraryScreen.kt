@@ -1,0 +1,853 @@
+package com.notebringer.app.ui.library
+
+import android.app.Activity
+import android.content.Intent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Sort
+import androidx.compose.material.icons.automirrored.outlined.ViewList
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.DocumentScanner
+import androidx.compose.material.icons.outlined.GridView
+import androidx.compose.material.icons.outlined.Menu
+import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.PictureAsPdf
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.rounded.Backup
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.VerticalDivider
+import androidx.compose.material3.rememberDrawerState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.fragment.app.FragmentActivity
+import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.notebringer.app.data.local.entity.FolderEntity
+import com.notebringer.app.data.local.entity.NoteSortOption
+import com.notebringer.app.data.local.entity.NoteWithTags
+import com.notebringer.app.data.pdf.ExportPdfOptions
+import com.notebringer.app.domain.model.LibraryFilter
+import com.notebringer.app.ui.backup.BackupSettingsSheet
+import com.notebringer.app.ui.library.components.CreateNoteDialog
+import com.notebringer.app.ui.library.components.CreateTagDialog
+import com.notebringer.app.ui.library.components.FolderEditorDialog
+import com.notebringer.app.ui.library.components.FolderPickerDialog
+import com.notebringer.app.ui.library.components.FolderSidebar
+import com.notebringer.app.ui.library.components.ManageNoteTagsDialog
+import com.notebringer.app.ui.library.components.NoteCard
+import com.notebringer.app.ui.library.components.RenameDialog
+import com.notebringer.app.ui.library.components.TagFilterBar
+import com.notebringer.app.ui.pdf.ExportPdfDialog
+import com.notebringer.app.ui.theme.AccentSwatchColors
+import kotlinx.coroutines.launch
+import java.time.LocalDate
+
+@Composable
+fun LibraryScreen(
+    onOpenNote: (String) -> Unit,
+    onOpenTrash: () -> Unit,
+    viewModel: LibraryViewModel = hiltViewModel()
+) {
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val activity = context as? FragmentActivity
+    val systemDark = isSystemInDarkTheme()
+    val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
+    val coroutineScope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(uiState.statusMessage) {
+        val message = uiState.statusMessage ?: return@LaunchedEffect
+        snackbarHostState.showSnackbar(message)
+        viewModel.clearStatusMessage()
+    }
+
+    val importPdfLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.importPdf(uri) { importedNote ->
+                onOpenNote(importedNote.id)
+            }
+        }
+    }
+
+    val scanDocumentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        viewModel.handleDocumentScanResult(result.resultCode, result.data) { importedNote ->
+            onOpenNote(importedNote.id)
+        }
+    }
+
+    var pendingLegacyAuthCallback by remember { mutableStateOf<((Boolean) -> Unit)?>(null) }
+    val legacyCredentialLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val cb = pendingLegacyAuthCallback
+        pendingLegacyAuthCallback = null
+        cb?.invoke(result.resultCode == Activity.RESULT_OK)
+    }
+    val launchLegacyCredentialIntent: (Intent, (Boolean) -> Unit) -> Unit = { intent, onRes ->
+        pendingLegacyAuthCallback = onRes
+        legacyCredentialLauncher.launch(intent)
+    }
+
+    var pendingSafExportOptions by remember { mutableStateOf<ExportPdfOptions?>(null) }
+    val createPdfLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/pdf")
+    ) { uri ->
+        val options = pendingSafExportOptions
+        pendingSafExportOptions = null
+        if (uri != null && options != null) {
+            viewModel.exportToSafUri(uri, options, systemDark)
+        }
+    }
+
+    val createBackupZipLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/zip")
+    ) { uri ->
+        if (uri != null) {
+            viewModel.exportBackupToZipUri(uri)
+        }
+    }
+
+    val restoreBackupZipLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.restoreBackupFromZipUri(uri)
+        }
+    }
+
+    val chooseSyncFolderLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri ->
+        if (treeUri != null) {
+            viewModel.onSyncFolderPicked(treeUri)
+        }
+    }
+
+    var showCreateNoteDialog by remember { mutableStateOf(false) }
+    var createFolderParentId by remember { mutableStateOf<String?>(null) }
+    var showCreateFolderDialog by remember { mutableStateOf(false) }
+    var editingFolder by remember { mutableStateOf<FolderEntity?>(null) }
+    var movingFolder by remember { mutableStateOf<FolderEntity?>(null) }
+    var renamingNote by remember { mutableStateOf<NoteWithTags?>(null) }
+    var movingNote by remember { mutableStateOf<NoteWithTags?>(null) }
+    var taggingNoteId by remember { mutableStateOf<String?>(null) }
+    var showCreateTagDialog by remember { mutableStateOf(false) }
+
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val usePersistentSidebar = maxWidth >= 840.dp
+
+        val sidebarContent: @Composable (Modifier) -> Unit = { sidebarModifier ->
+            FolderSidebar(
+                activeFilter = uiState.filter,
+                folderTree = uiState.folderTree,
+                expandedFolderIds = uiState.expandedFolderIds,
+                trashCount = uiState.trashCount,
+                onSelectFilter = { filter ->
+                    viewModel.selectFilter(filter)
+                    if (!usePersistentSidebar) {
+                        coroutineScope.launch { drawerState.close() }
+                    }
+                },
+                onToggleFolderExpanded = viewModel::toggleFolderExpanded,
+                onCreateFolder = { parentId ->
+                    createFolderParentId = parentId
+                    showCreateFolderDialog = true
+                },
+                onRenameFolder = { editingFolder = it },
+                onMoveFolder = { movingFolder = it },
+                onTrashFolder = { viewModel.moveFolderToTrash(it.id) },
+                onOpenTrash = {
+                    if (!usePersistentSidebar) {
+                        coroutineScope.launch { drawerState.close() }
+                    }
+                    onOpenTrash()
+                },
+                modifier = sidebarModifier
+            )
+        }
+
+        val mainContent: @Composable (Boolean) -> Unit = { showMenuButton ->
+            LibraryMainPane(
+                uiState = uiState,
+                showMenuButton = showMenuButton,
+                onOpenDrawer = { coroutineScope.launch { drawerState.open() } },
+                onOpenTrash = onOpenTrash,
+                onSearchQueryChange = viewModel::updateSearchQuery,
+                onSelectSort = viewModel::selectSortOption,
+                onToggleGridView = viewModel::toggleGridView,
+                onSelectFilter = viewModel::selectFilter,
+                onCreateNoteClick = { showCreateNoteDialog = true },
+                onImportPdfClick = {
+                    viewModel.markExternalActivityTransition()
+                    importPdfLauncher.launch(arrayOf("application/pdf"))
+                },
+                onScanDocumentClick = {
+                    if (activity != null) {
+                        viewModel.launchDocumentScanner(activity) { req ->
+                            scanDocumentLauncher.launch(req)
+                        }
+                    }
+                },
+                onToggleSmartLinks = viewModel::toggleSmartLinksSetting,
+                onOpenBackupClick = viewModel::openBackupSheet,
+                onCreateTagClick = { showCreateTagDialog = true },
+                onOpenNote = onOpenNote,
+                onRenameNote = { renamingNote = it },
+                onTogglePin = { viewModel.togglePinned(it.note.id, it.note.isPinned) },
+                onToggleFavorite = { viewModel.toggleFavorite(it.note.id, it.note.isFavorite) },
+                onToggleLock = { item ->
+                    if (activity != null) {
+                        viewModel.toggleLocked(
+                            activity = activity,
+                            noteId = item.note.id,
+                            currentlyLocked = item.note.isLocked,
+                            launchLegacyIntent = launchLegacyCredentialIntent
+                        )
+                    }
+                },
+                onMoveNote = { movingNote = it },
+                onManageNoteTags = { taggingNoteId = it.note.id },
+                onExportNote = { item -> viewModel.requestExportPdf(item.note.id, systemDark) },
+                onTrashNote = { viewModel.moveNoteToTrash(it.note.id) },
+                snackbarHostState = snackbarHostState
+            )
+        }
+
+        if (usePersistentSidebar) {
+            Row(modifier = Modifier.fillMaxSize()) {
+                sidebarContent(Modifier.width(292.dp))
+                VerticalDivider()
+                Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                    mainContent(false)
+                }
+            }
+        } else {
+            ModalNavigationDrawer(
+                drawerState = drawerState,
+                drawerContent = {
+                    ModalDrawerSheet(modifier = Modifier.width(300.dp)) {
+                        sidebarContent(Modifier.fillMaxWidth())
+                    }
+                }
+            ) {
+                mainContent(true)
+            }
+        }
+    }
+
+    if (showCreateNoteDialog) {
+        val currentFolderId = (uiState.filter as? LibraryFilter.Folder)?.folderId
+        CreateNoteDialog(
+            initialFolderId = currentFolderId,
+            onDismiss = { showCreateNoteDialog = false },
+            onConfirm = { title, folderId, mode, size, template, theme ->
+                showCreateNoteDialog = false
+                viewModel.createNote(title, folderId, mode, size, template, theme) { created ->
+                    onOpenNote(created.id)
+                }
+            }
+        )
+    }
+
+    if (showCreateFolderDialog) {
+        FolderEditorDialog(
+            title = if (createFolderParentId == null) "New Folder" else "New Subfolder",
+            initialName = "",
+            initialColorArgb = AccentSwatchColors.first(),
+            onDismiss = { showCreateFolderDialog = false },
+            onConfirm = { name, colorArgb ->
+                showCreateFolderDialog = false
+                viewModel.createFolder(name, createFolderParentId, colorArgb)
+            }
+        )
+    }
+
+    editingFolder?.let { folder ->
+        FolderEditorDialog(
+            title = "Edit Folder",
+            initialName = folder.name,
+            initialColorArgb = folder.colorArgb,
+            onDismiss = { editingFolder = null },
+            onConfirm = { name, colorArgb ->
+                editingFolder = null
+                viewModel.renameFolder(folder.id, name, colorArgb)
+            }
+        )
+    }
+
+    movingFolder?.let { folder ->
+        FolderPickerDialog(
+            title = "Move Folder",
+            folderTree = uiState.folderTree,
+            excludedFolderId = folder.id,
+            currentFolderId = folder.parentId,
+            onDismiss = { movingFolder = null },
+            onSelectFolder = { targetParentId ->
+                movingFolder = null
+                viewModel.moveFolder(folder.id, targetParentId)
+            }
+        )
+    }
+
+    renamingNote?.let { item ->
+        RenameDialog(
+            title = "Rename Note",
+            label = "Note title",
+            initialValue = item.note.title,
+            onDismiss = { renamingNote = null },
+            onConfirm = { newTitle ->
+                renamingNote = null
+                viewModel.renameNote(item.note.id, newTitle)
+            }
+        )
+    }
+
+    movingNote?.let { item ->
+        FolderPickerDialog(
+            title = "Move Note to Folder",
+            folderTree = uiState.folderTree,
+            currentFolderId = item.note.folderId,
+            onDismiss = { movingNote = null },
+            onSelectFolder = { targetFolderId ->
+                movingNote = null
+                viewModel.moveNoteToFolder(item.note.id, targetFolderId)
+            }
+        )
+    }
+
+    taggingNoteId?.let { noteId ->
+        val latestNote = uiState.notes.firstOrNull { it.note.id == noteId }
+        if (latestNote != null) {
+            ManageNoteTagsDialog(
+                noteWithTags = latestNote,
+                allTags = uiState.allTags,
+                onToggleTag = { tagId, attached ->
+                    viewModel.toggleTagForNote(noteId, tagId, attached)
+                },
+                onCreateAndAttachTag = { name, color ->
+                    viewModel.createTag(name, color, attachToNoteId = noteId)
+                },
+                onDismiss = { taggingNoteId = null }
+            )
+        }
+    }
+
+    if (showCreateTagDialog) {
+        CreateTagDialog(
+            onDismiss = { showCreateTagDialog = false },
+            onConfirm = { name, color ->
+                showCreateTagDialog = false
+                viewModel.createTag(name, color)
+            }
+        )
+    }
+
+    uiState.pdfImportProgress?.let { importProgress ->
+        AlertDialog(
+            onDismissRequest = {},
+            title = { Text("Importing PDF") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    val text = if (importProgress.currentPage > 0) {
+                        "Importing page ${importProgress.currentPage} of ${importProgress.totalPages}..."
+                    } else {
+                        "Copying PDF into vault..."
+                    }
+                    Text(text, style = MaterialTheme.typography.bodyMedium)
+                    val fraction = if (importProgress.totalPages > 0) {
+                        (importProgress.currentPage.toFloat() / importProgress.totalPages.toFloat())
+                            .coerceIn(0f, 1f)
+                    } else {
+                        0f
+                    }
+                    LinearProgressIndicator(
+                        progress = { fraction },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = viewModel::cancelPdfImport) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    uiState.exportTarget?.let { target ->
+        ExportPdfDialog(
+            noteTitle = target.noteTitle,
+            totalPages = target.totalPages,
+            currentPageIndex = null,
+            pageIsPdfList = target.pageIsPdfList,
+            defaultDarkPaper = target.defaultDarkPaper,
+            exportProgress = uiState.exportProgress,
+            onStartSaveSaf = { options, sanitizedName ->
+                pendingSafExportOptions = options
+                viewModel.markExternalActivityTransition()
+                createPdfLauncher.launch(sanitizedName)
+            },
+            onStartShare = { options, _ ->
+                viewModel.markExternalActivityTransition()
+                viewModel.exportForShare(options, systemDark) { shareIntent ->
+                    runCatching { context.startActivity(shareIntent) }
+                }
+            },
+            onCancelExport = viewModel::cancelPdfExport,
+            onDismiss = viewModel::dismissExportDialog
+        )
+    }
+
+    if (uiState.showBackupSheet) {
+        BackupSettingsSheet(
+            breakdown = uiState.vaultBreakdown,
+            syncFolderLabel = uiState.syncFolderLabel,
+            lastSyncEpochMs = uiState.lastSyncEpochMs,
+            progress = uiState.backupProgress,
+            onCreateZipBackup = {
+                viewModel.markExternalActivityTransition()
+                val suggestedName = "notebringer-backup-${LocalDate.now()}.zip"
+                createBackupZipLauncher.launch(suggestedName)
+            },
+            onRestoreZipBackup = {
+                viewModel.markExternalActivityTransition()
+                restoreBackupZipLauncher.launch(
+                    arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream")
+                )
+            },
+            onChooseSyncFolder = {
+                viewModel.markExternalActivityTransition()
+                chooseSyncFolderLauncher.launch(null)
+            },
+            onRunFolderSync = viewModel::runFolderSyncNow,
+            onClearSyncFolder = viewModel::clearSyncFolder,
+            onDismiss = viewModel::dismissBackupSheet
+        )
+    }
+
+    if (uiState.pendingRestoreRestart) {
+        AlertDialog(
+            onDismissRequest = {},
+            title = { Text("Backup Restored") },
+            text = {
+                Text(
+                    "Your database and vault files were restored and verified. Restart Notebringer now to load the restored vault."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val component = context.packageManager
+                            .getLaunchIntentForPackage(context.packageName)
+                            ?.component
+                        if (component != null) {
+                            val restartIntent = Intent.makeRestartActivityTask(component)
+                            context.startActivity(restartIntent)
+                            (context as? Activity)?.finishAffinity()
+                            Runtime.getRuntime().exit(0)
+                        } else {
+                            viewModel.acknowledgeRestoreRestart()
+                        }
+                    }
+                ) {
+                    Text("Restart App")
+                }
+            }
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun LibraryMainPane(
+    uiState: LibraryUiState,
+    showMenuButton: Boolean,
+    onOpenDrawer: () -> Unit,
+    onOpenTrash: () -> Unit,
+    onSearchQueryChange: (String) -> Unit,
+    onSelectSort: (NoteSortOption) -> Unit,
+    onToggleGridView: () -> Unit,
+    onSelectFilter: (LibraryFilter) -> Unit,
+    onCreateNoteClick: () -> Unit,
+    onImportPdfClick: () -> Unit,
+    onScanDocumentClick: () -> Unit,
+    onToggleSmartLinks: () -> Unit,
+    onOpenBackupClick: () -> Unit,
+    onCreateTagClick: () -> Unit,
+    onOpenNote: (String) -> Unit,
+    onRenameNote: (NoteWithTags) -> Unit,
+    onTogglePin: (NoteWithTags) -> Unit,
+    onToggleFavorite: (NoteWithTags) -> Unit,
+    onToggleLock: (NoteWithTags) -> Unit,
+    onMoveNote: (NoteWithTags) -> Unit,
+    onManageNoteTags: (NoteWithTags) -> Unit,
+    onExportNote: (NoteWithTags) -> Unit,
+    onTrashNote: (NoteWithTags) -> Unit,
+    snackbarHostState: SnackbarHostState
+) {
+    var sortMenuExpanded by remember { mutableStateOf(false) }
+    var settingsMenuExpanded by remember { mutableStateOf(false) }
+
+    Scaffold(
+        contentWindowInsets = WindowInsets.safeDrawing,
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+        topBar = {
+            TopAppBar(
+                title = { Text(uiState.activeHeaderTitle) },
+                navigationIcon = {
+                    if (showMenuButton) {
+                        IconButton(onClick = onOpenDrawer) {
+                            Icon(Icons.Outlined.Menu, contentDescription = "Open navigation")
+                        }
+                    }
+                },
+                actions = {
+                    Box {
+                        IconButton(onClick = { sortMenuExpanded = true }) {
+                            Icon(Icons.AutoMirrored.Outlined.Sort, contentDescription = "Sort notes")
+                        }
+                        DropdownMenu(
+                            expanded = sortMenuExpanded,
+                            onDismissRequest = { sortMenuExpanded = false }
+                        ) {
+                            NoteSortOption.entries.forEach { option ->
+                                DropdownMenuItem(
+                                    text = { Text(option.displayName) },
+                                    trailingIcon = {
+                                        if (uiState.sortOption == option) {
+                                            Icon(Icons.Outlined.Check, contentDescription = null)
+                                        }
+                                    },
+                                    onClick = {
+                                        sortMenuExpanded = false
+                                        onSelectSort(option)
+                                    }
+                                )
+                            }
+                        }
+                    }
+                    IconButton(onClick = onScanDocumentClick) {
+                        Icon(
+                            imageVector = Icons.Outlined.DocumentScanner,
+                            contentDescription = "Scan document"
+                        )
+                    }
+                    IconButton(onClick = onImportPdfClick) {
+                        Icon(
+                            imageVector = Icons.Outlined.PictureAsPdf,
+                            contentDescription = "Import PDF"
+                        )
+                    }
+                    IconButton(onClick = onToggleGridView) {
+                        Icon(
+                            imageVector = if (uiState.isGridView) {
+                                Icons.AutoMirrored.Outlined.ViewList
+                            } else {
+                                Icons.Outlined.GridView
+                            },
+                            contentDescription = "Toggle grid or list layout"
+                        )
+                    }
+                    IconButton(onClick = onOpenTrash) {
+                        Icon(Icons.Outlined.DeleteOutline, contentDescription = "Open trash")
+                    }
+                    Box {
+                        IconButton(onClick = { settingsMenuExpanded = true }) {
+                            Icon(Icons.Outlined.MoreVert, contentDescription = "Library settings")
+                        }
+                        DropdownMenu(
+                            expanded = settingsMenuExpanded,
+                            onDismissRequest = { settingsMenuExpanded = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Backup & Sync") },
+                                leadingIcon = {
+                                    Icon(Icons.Rounded.Backup, contentDescription = null)
+                                },
+                                onClick = {
+                                    settingsMenuExpanded = false
+                                    onOpenBackupClick()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Smart Links (URLs, Phones, Dates)") },
+                                trailingIcon = {
+                                    if (uiState.smartLinksEnabled) {
+                                        Icon(Icons.Outlined.Check, contentDescription = null)
+                                    }
+                                },
+                                onClick = {
+                                    settingsMenuExpanded = false
+                                    onToggleSmartLinks()
+                                }
+                            )
+                        }
+                    }
+                }
+            )
+        },
+        floatingActionButton = {
+            FloatingActionButton(onClick = onCreateNoteClick) {
+                Icon(Icons.Outlined.Add, contentDescription = "New note")
+            }
+        }
+    ) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .imePadding()
+        ) {
+            OutlinedTextField(
+                value = uiState.searchQuery,
+                onValueChange = onSearchQueryChange,
+                placeholder = { Text("Search titles, Markdown/LaTeX, or tags…") },
+                leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
+                trailingIcon = {
+                    if (uiState.searchQuery.isNotEmpty()) {
+                        IconButton(onClick = { onSearchQueryChange("") }) {
+                            Icon(Icons.Outlined.Close, contentDescription = "Clear search")
+                        }
+                    }
+                },
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp)
+            )
+
+            if (uiState.activeBreadcrumb.size > 1) {
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    items(uiState.activeBreadcrumb, key = { it.id }) { folder ->
+                        Text(
+                            text = "${folder.name} /",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.clickable {
+                                onSelectFilter(LibraryFilter.Folder(folder.id))
+                            }
+                        )
+                    }
+                }
+            }
+
+            TagFilterBar(
+                tags = uiState.allTags,
+                activeFilter = uiState.filter,
+                onSelectTag = { onSelectFilter(LibraryFilter.Tag(it.id)) },
+                onClearTagFilter = { onSelectFilter(LibraryFilter.AllNotes) },
+                onCreateTagClick = onCreateTagClick,
+                modifier = Modifier.padding(vertical = 4.dp)
+            )
+
+            if (uiState.notes.isEmpty() && !uiState.isLoading) {
+                EmptyLibraryPlaceholder(
+                    isSearching = uiState.searchQuery.isNotBlank(),
+                    modifier = Modifier.weight(1f)
+                )
+            } else if (uiState.isGridView) {
+                LazyVerticalGrid(
+                    columns = GridCells.Adaptive(minSize = 200.dp),
+                    contentPadding = PaddingValues(16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    if (uiState.sortOption == NoteSortOption.GROUP_BY_DATE) {
+                        uiState.dateSections.forEach { section ->
+                            item(
+                                key = "header_${section.bucket.label}",
+                                span = { GridItemSpan(maxLineSpan) }
+                            ) {
+                                SectionHeader(label = section.bucket.label)
+                            }
+                            items(section.notes, key = { it.note.id }) { item ->
+                                NoteCard(
+                                    item = item,
+                                    isGridView = true,
+                                    onOpen = { onOpenNote(item.note.id) },
+                                    onRename = { onRenameNote(item) },
+                                    onTogglePin = { onTogglePin(item) },
+                                    onToggleFavorite = { onToggleFavorite(item) },
+                                    onToggleLock = { onToggleLock(item) },
+                                    onMoveToFolder = { onMoveNote(item) },
+                                    onManageTags = { onManageNoteTags(item) },
+                                    onExportToPdf = { onExportNote(item) },
+                                    onMoveToTrash = { onTrashNote(item) }
+                                )
+                            }
+                        }
+                    } else {
+                        items(uiState.notes, key = { it.note.id }) { item ->
+                            NoteCard(
+                                item = item,
+                                isGridView = true,
+                                onOpen = { onOpenNote(item.note.id) },
+                                onRename = { onRenameNote(item) },
+                                onTogglePin = { onTogglePin(item) },
+                                onToggleFavorite = { onToggleFavorite(item) },
+                                onToggleLock = { onToggleLock(item) },
+                                onMoveToFolder = { onMoveNote(item) },
+                                onManageTags = { onManageNoteTags(item) },
+                                onExportToPdf = { onExportNote(item) },
+                                onMoveToTrash = { onTrashNote(item) }
+                            )
+                        }
+                    }
+                }
+            } else {
+                LazyColumn(
+                    contentPadding = PaddingValues(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    if (uiState.sortOption == NoteSortOption.GROUP_BY_DATE) {
+                        uiState.dateSections.forEach { section ->
+                            item(key = "header_${section.bucket.label}") {
+                                SectionHeader(label = section.bucket.label)
+                            }
+                            items(section.notes, key = { it.note.id }) { item ->
+                                NoteCard(
+                                    item = item,
+                                    isGridView = false,
+                                    onOpen = { onOpenNote(item.note.id) },
+                                    onRename = { onRenameNote(item) },
+                                    onTogglePin = { onTogglePin(item) },
+                                    onToggleFavorite = { onToggleFavorite(item) },
+                                    onToggleLock = { onToggleLock(item) },
+                                    onMoveToFolder = { onMoveNote(item) },
+                                    onManageTags = { onManageNoteTags(item) },
+                                    onExportToPdf = { onExportNote(item) },
+                                    onMoveToTrash = { onTrashNote(item) }
+                                )
+                            }
+                        }
+                    } else {
+                        items(uiState.notes, key = { it.note.id }) { item ->
+                            NoteCard(
+                                item = item,
+                                isGridView = false,
+                                onOpen = { onOpenNote(item.note.id) },
+                                onRename = { onRenameNote(item) },
+                                onTogglePin = { onTogglePin(item) },
+                                onToggleFavorite = { onToggleFavorite(item) },
+                                onToggleLock = { onToggleLock(item) },
+                                onMoveToFolder = { onMoveNote(item) },
+                                onManageTags = { onManageNoteTags(item) },
+                                onExportToPdf = { onExportNote(item) },
+                                onMoveToTrash = { onTrashNote(item) }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SectionHeader(label: String) {
+    Text(
+        text = label,
+        style = MaterialTheme.typography.titleSmall,
+        fontWeight = FontWeight.SemiBold,
+        color = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.padding(top = 6.dp, bottom = 2.dp)
+    )
+}
+
+@Composable
+private fun EmptyLibraryPlaceholder(
+    isSearching: Boolean,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(32.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(
+            text = if (isSearching) "No matching notes" else "No notes here yet",
+            style = MaterialTheme.typography.titleMedium
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+            text = if (isSearching) {
+                "Locked notes are excluded from search results."
+            } else {
+                "Tap + to create a note with paged or infinite canvas layout."
+            },
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}

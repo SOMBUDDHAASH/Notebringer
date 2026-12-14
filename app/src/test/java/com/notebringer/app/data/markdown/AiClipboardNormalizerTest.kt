@@ -1,0 +1,97 @@
+package com.notebringer.app.data.markdown
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class AiClipboardNormalizerTest {
+
+    @Test
+    fun `converts inline and display delimiters while preserving latex macros and currency`() {
+        val raw = """
+            The read signal \( \overline{\text{RD}} \) and \(\text{IO}/\overline{\text{M}}\) cost \$50 or \$100.
+            \[
+            \begin{aligned}
+            A &= \frac{1}{2} \begin{pmatrix} 1 & 0 \\ 0 & 1 \end{pmatrix}
+            \end{aligned}
+            \]
+        """.trimIndent()
+
+        val result = AiClipboardNormalizer.normalize(raw)
+
+        assertTrue(result.markdown.contains("$\\overline{\\text{RD}}$"))
+        assertTrue(result.markdown.contains("$\\text{IO}/\\overline{\\text{M}}$"))
+        assertTrue(result.markdown.contains("\\$50"))
+        assertTrue(result.markdown.contains("\\$100"))
+        assertTrue(result.markdown.contains("$$\n\\begin{aligned}"))
+        assertTrue(result.markdown.contains("\\end{aligned}\n$$"))
+        assertEquals(1, result.displayMathCount)
+        assertEquals(2, result.inlineMathCount)
+    }
+
+    @Test
+    fun `shields fenced code blocks and inline code spans from delimiter conversion`() {
+        val raw = """
+            Use regex `\[a-z\]` and inline `\(x\)`.
+
+            ```bash
+            echo "\[not math\]"
+            grep "\(foo\)" file.txt
+            ```
+
+            Actual math: \( x^2 + y^2 = z^2 \)
+        """.trimIndent()
+
+        val result = AiClipboardNormalizer.normalize(raw)
+
+        assertTrue(result.markdown.contains("`\\[a-z\\]`"))
+        assertTrue(result.markdown.contains("`\\(x\\)`"))
+        assertTrue(result.markdown.contains("echo \"\\[not math\\]\""))
+        assertTrue(result.markdown.contains("grep \"\\(foo\\)\" file.txt"))
+        assertTrue(result.markdown.contains("\$x^2 + y^2 = z^2\$"))
+        assertFalse(result.markdown.contains("echo \"\$\$"))
+    }
+
+    @Test
+    fun `strips invisible unicode and normalizes non-breaking spaces`() {
+        val raw = "\uFEFFHello\u200B\u00A0World\r\nNext\u200DLine"
+        val result = AiClipboardNormalizer.normalize(raw)
+        assertEquals("Hello World\nNextLine", result.markdown)
+    }
+
+    @Test
+    fun `html fallback converts tables and code blocks when plain text lost structure`() {
+        val plain = "Col1 Col2\nVal1 Val2"
+        val html = """
+            <div data-message-author-role="assistant">
+              <h2>Summary</h2>
+              <table>
+                <tr><th>Signal</th><th>Active</th></tr>
+                <tr><td>RD</td><td>Low</td></tr>
+              </table>
+              <pre><code class="language-c">int x = 1;</code></pre>
+            </div>
+        """.trimIndent()
+
+        val result = AiClipboardNormalizer.normalize(plainText = plain, htmlText = html)
+
+        assertEquals("CHATGPT", result.sourceApp)
+        assertTrue(result.markdown.contains("## Summary"))
+        assertTrue(result.markdown.contains("| Signal | Active |"))
+        assertTrue(result.markdown.contains("| RD | Low |"))
+        assertTrue(result.markdown.contains("```c\nint x = 1;\n```"))
+        assertEquals(1, result.tableCount)
+        assertEquals(1, result.codeBlockCount)
+    }
+
+    @Test
+    fun `toSearchablePlainText extracts clean identifiers from latex and markdown`() {
+        val md = "## Timing\nSignal \$\\text{IO}/\\overline{\\text{M}}\$ and [Spec](https://example.com)"
+        val searchable = AiClipboardNormalizer.toSearchablePlainText(md)
+        assertTrue(searchable.contains("Timing"))
+        assertTrue(searchable.contains("IO M"))
+        assertTrue(searchable.contains("Spec"))
+        assertFalse(searchable.contains("\\overline"))
+    }
+}

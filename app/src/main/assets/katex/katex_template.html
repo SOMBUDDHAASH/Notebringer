@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <link rel="stylesheet" href="katex.min.css" />
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: transparent;
+      overflow: hidden;
+      -webkit-text-size-adjust: 100%;
+    }
+    #math-scroll {
+      width: 100%;
+      overflow-x: auto;
+      overflow-y: hidden;
+      -webkit-overflow-scrolling: touch;
+      background: transparent;
+    }
+    #math-root {
+      display: inline-block;
+      min-width: 100%;
+      padding: 2px 4px;
+      background: transparent;
+      font-size: 16px;
+      line-height: 1.35;
+    }
+    #math-root.inline-mode {
+      min-width: auto;
+      padding: 1px 2px;
+      font-size: 15px;
+      line-height: 1.2;
+      white-space: nowrap;
+    }
+    .katex-display {
+      margin: 0.25em 0 !important;
+      text-align: center;
+    }
+    .katex-error {
+      font-family: monospace;
+      font-size: 13px;
+      white-space: pre-wrap;
+    }
+  </style>
+</head>
+<body>
+  <div id="math-scroll">
+    <div id="math-root"></div>
+  </div>
+  <script src="katex.min.js"></script>
+  <script>
+    function renderMath(latex, isDisplay, textColorHex, fontSizePx) {
+      var root = document.getElementById('math-root');
+      var scroll = document.getElementById('math-scroll');
+      root.style.color = textColorHex;
+      root.style.fontSize = fontSizePx + 'px';
+      root.className = isDisplay ? 'display-mode' : 'inline-mode';
+      scroll.style.overflowX = isDisplay ? 'auto' : 'hidden';
+
+      if (typeof katex !== 'undefined') {
+        katex.render(latex, root, {
+          displayMode: !!isDisplay,
+          throwOnError: false,
+          strict: false,
+          trust: false
+        });
+      } else {
+        root.textContent = latex;
+      }
+
+      var notifySize = function() {
+        requestAnimationFrame(function() {
+          var rect = root.getBoundingClientRect();
+          var widthPx = Math.ceil(Math.max(root.scrollWidth, rect.width));
+          var heightPx = Math.ceil(Math.max(root.scrollHeight, rect.height));
+          if (window.NotebringerKatex && typeof window.NotebringerKatex.onRendered === 'function') {
+            window.NotebringerKatex.onRendered(widthPx, heightPx);
+          }
+        });
+      };
+
+      if (document.fonts && document.fonts.ready) {
+        document.fonts.ready.then(notifySize);
+      } else {
+        notifySize();
+      }
+    }
+  </script>
+</body>
+</html>

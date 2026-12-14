@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Fountain-pen nib centered cleanly inside the 66x66 dp safe zone (x in [25..81], y in [26..79]) -->
+    <path
+        android:fillColor="#E2E8F0"
+        android:fillType="evenOdd"
+        android:pathData="M 74,34 Q 61,35 47,39 L 38,62 L 46,70 L 69,61 Q 73,47 74,34 Z M 53,51.8 A 3.2,3.2 0 1,0 53,58.2 A 3.2,3.2 0 1,0 53,51.8 Z M 54.4,52.2 L 71.8,35.6 L 72.6,36.4 L 55.8,53.6 Z" />
+    <!-- Pen collar -->
+    <path
+        android:fillColor="#94A3B8"
+        android:pathData="M 36.5,63.5 L 44.5,71.5 L 38,78 L 30,70 Z" />
+    <!-- Four-point AI spark near nib tip -->
+    <path
+        android:fillColor="#38BDF8"
+        android:pathData="M 34,26 Q 35.5,33.5 43,35 Q 35.5,36.5 34,44 Q 32.5,36.5 25,35 Q 32.5,33.5 34,26 Z" />
+    <!-- Secondary accent sparkle -->
+    <path
+        android:fillColor="#38BDF8"
+        android:pathData="M 76,69 Q 76.8,73.2 81,74 Q 76.8,74.8 76,79 Q 75.2,74.8 71,74 Q 75.2,73.2 76,69 Z" />
+</vector>
