@@ -52,4 +52,40 @@ class ViewportTransformTest {
         assertEquals(1080f, portrait.fitScalePxPerPt * 595.28f, 1e-2f)
         assertEquals(720f, splitTablet.fitScalePxPerPt * 595.28f, 1e-2f)
     }
+
+    @Test
+    fun `docToOverlay and overlayToDoc matrices invert cleanly across zooms and origins`() {
+        val scales = listOf(0.75f, 1.0f, 2.75f)
+        val origins = listOf(
+            Offset(36f, 24f),
+            Offset(-214.5f, -512.25f),
+            Offset(180f, -90.5f)
+        )
+        val testDocs = listOf(
+            Offset(0f, 0f),
+            Offset(150.25f, 412.75f),
+            Offset(595.28f, 1720.5f)
+        )
+
+        for (scale in scales) {
+            for (origin in origins) {
+                val docToOverlay = ViewportTransform.buildComposeDocToOverlayMatrix(
+                    docOriginXPx = origin.x,
+                    docOriginYPx = origin.y,
+                    scalePxPerPt = scale
+                )
+                val overlayToDoc = ViewportTransform.buildComposeOverlayToDocMatrix(
+                    docOriginXPx = origin.x,
+                    docOriginYPx = origin.y,
+                    scalePxPerPt = scale
+                )
+                for (docPt in testDocs) {
+                    val overlayPx = docToOverlay.map(docPt)
+                    val roundTripDoc = overlayToDoc.map(overlayPx)
+                    assertEquals(docPt.x, roundTripDoc.x, 1e-3f)
+                    assertEquals(docPt.y, roundTripDoc.y, 1e-3f)
+                }
+            }
+        }
+    }
 }

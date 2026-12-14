@@ -51,20 +51,53 @@ data class ViewportTransform(
         const val MAX_ZOOM = 5.0f
 
         /**
-         * Builds the `pointerEventToWorldTransform` matrix for `InProgressStrokes`, mapping raw
-         * viewport pointer coordinates (`px`) into document-space PDF points (`pt`) anchored at
-         * `(docOriginXPx, docOriginYPx)`.
+         * Builds the affine `documentToOverlay` matrix mapping Document PDF points (`pt`) into
+         * overlay-local pixels (`px`) scaled by [scalePxPerPt] and translated by
+         * `([docOriginXPx], [docOriginYPx])`.
          */
-        fun buildComposePointerToDocMatrix(
+        fun buildComposeDocToOverlayMatrix(
+            docOriginXPx: Float,
+            docOriginYPx: Float,
+            scalePxPerPt: Float
+        ): ComposeMatrix {
+            val safeScale = scalePxPerPt.coerceAtLeast(1e-4f)
+            return ComposeMatrix().apply {
+                values[ComposeMatrix.ScaleX] = safeScale
+                values[ComposeMatrix.ScaleY] = safeScale
+                values[ComposeMatrix.TranslateX] = docOriginXPx
+                values[ComposeMatrix.TranslateY] = docOriginYPx
+            }
+        }
+
+        /**
+         * Builds the exact mathematical inverse of [buildComposeDocToOverlayMatrix], mapping
+         * overlay-local pointer pixels (`px`) into Document PDF points (`pt`).
+         */
+        fun buildComposeOverlayToDocMatrix(
             docOriginXPx: Float,
             docOriginYPx: Float,
             scalePxPerPt: Float
         ): ComposeMatrix {
             val invScale = 1f / scalePxPerPt.coerceAtLeast(1e-4f)
             return ComposeMatrix().apply {
-                scale(x = invScale, y = invScale, z = 1f)
-                translate(x = -docOriginXPx, y = -docOriginYPx, z = 0f)
+                values[ComposeMatrix.ScaleX] = invScale
+                values[ComposeMatrix.ScaleY] = invScale
+                values[ComposeMatrix.TranslateX] = -docOriginXPx * invScale
+                values[ComposeMatrix.TranslateY] = -docOriginYPx * invScale
             }
         }
+
+        /**
+         * Builds the `pointerEventToWorldTransform` matrix for `InProgressStrokes`.
+         */
+        fun buildComposePointerToDocMatrix(
+            docOriginXPx: Float,
+            docOriginYPx: Float,
+            scalePxPerPt: Float
+        ): ComposeMatrix = buildComposeOverlayToDocMatrix(
+            docOriginXPx = docOriginXPx,
+            docOriginYPx = docOriginYPx,
+            scalePxPerPt = scalePxPerPt
+        )
     }
 }

@@ -145,6 +145,7 @@ class StrokePdfDrawer @Inject constructor() {
                     for (entry in stripStrokes) {
                         val renderStroke = InkBrushFactory.adaptStrokeForPaper(entry.stroke, isDarkPaper)
                         stripCanvas.withSave {
+                            stripCanvas.concat(strokeToStripMatrix)
                             strokeRenderer.draw(stripCanvas, renderStroke, strokeToStripMatrix)
                         }
                     }

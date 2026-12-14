@@ -111,6 +111,64 @@ object InkCanvasGeometry {
         )
     }
 
+    fun overlayPxToDocumentPt(
+        overlayPx: Offset,
+        layout: DocumentLayoutSnapshot
+    ): Offset {
+        val scale = layout.effectiveScalePxPerPt.coerceAtLeast(1e-4f)
+        return Offset(
+            x = (overlayPx.x - layout.docOriginXPx) / scale,
+            y = (overlayPx.y - layout.docOriginYPx) / scale
+        )
+    }
+
+    fun documentPtToOverlayPx(
+        docPt: Offset,
+        layout: DocumentLayoutSnapshot
+    ): Offset {
+        val scale = layout.effectiveScalePxPerPt.coerceAtLeast(1e-4f)
+        return Offset(
+            x = layout.docOriginXPx + docPt.x * scale,
+            y = layout.docOriginYPx + docPt.y * scale
+        )
+    }
+
+    fun documentPtToPagePt(
+        docPt: Offset,
+        metric: PageLayoutMetric
+    ): Offset = Offset(
+        x = docPt.x - metric.docLeftPt,
+        y = docPt.y - metric.docTopPt
+    )
+
+    fun pagePtToPageBoxPx(
+        pagePt: Offset,
+        layout: DocumentLayoutSnapshot
+    ): Offset {
+        val scale = layout.effectiveScalePxPerPt.coerceAtLeast(1e-4f)
+        return Offset(
+            x = pagePt.x * scale,
+            y = pagePt.y * scale
+        )
+    }
+
+    fun pageBoxPxToOverlayPx(
+        pageBoxPx: Offset,
+        metric: PageLayoutMetric
+    ): Offset = Offset(
+        x = metric.originXPx + pageBoxPx.x,
+        y = metric.originYPx + pageBoxPx.y
+    )
+
+    fun overlayPxToPagePt(
+        overlayPx: Offset,
+        metric: PageLayoutMetric,
+        layout: DocumentLayoutSnapshot
+    ): Offset = documentPtToPagePt(
+        docPt = overlayPxToDocumentPt(overlayPx, layout),
+        metric = metric
+    )
+
     fun findPageMetricForScreenPoint(
         layout: DocumentLayoutSnapshot,
         screenPx: Offset

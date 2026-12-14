@@ -33,6 +33,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -47,14 +48,16 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.drawscope.Stroke as ComposeStrokeStyle
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.boundsInParent
+import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
@@ -168,6 +171,7 @@ fun InkPageCanvas(
     var lassoPreviewResizeBoundsPt by remember { mutableStateOf<Bounds2D?>(null) }
     var stylusSideButtonDown by remember { mutableStateOf(false) }
     var rawStylusButtonDown by remember { mutableStateOf(false) }
+    var overlayOriginInRoot by remember { mutableStateOf(Offset.Zero) }
     var canvasWindowTopLeft by remember { mutableStateOf(Offset.Zero) }
     var canvasWindowSize by remember { mutableStateOf(IntSize.Zero) }
 
@@ -177,8 +181,8 @@ fun InkPageCanvas(
     val lassoHandleHitRadiusPx = with(density) { 24.dp.toPx() }
     val tapSlopPx = with(density) { 10.dp.toPx() }
 
-    // Tracks actual viewport bounds of rendered blocks for stylus-only finger hit-testing
-    val blockScreenBounds = remember { mutableMapOf<String, Rect>() }
+    // Tracks root-space bounds of rendered blocks for stylus-only finger hit-testing
+    val blockRootBounds = remember { mutableMapOf<String, Rect>() }
 
     val canvasStrokeRenderer = remember {
         CanvasStrokeRenderer.create(TextureBitmapStore { null })
@@ -427,7 +431,7 @@ fun InkPageCanvas(
             layout.docOriginYPx,
             layout.effectiveScalePxPerPt
         ) {
-            ViewportTransform.buildComposePointerToDocMatrix(
+            ViewportTransform.buildComposeOverlayToDocMatrix(
                 docOriginXPx = layout.docOriginXPx,
                 docOriginYPx = layout.docOriginYPx,
                 scalePxPerPt = layout.effectiveScalePxPerPt
@@ -438,6 +442,7 @@ fun InkPageCanvas(
             modifier = Modifier
                 .fillMaxSize()
                 .onGloballyPositioned { coords ->
+                    overlayOriginInRoot = coords.boundsInRoot().topLeft
                     canvasWindowTopLeft = coords.boundsInWindow().topLeft
                     canvasWindowSize = coords.size
                 }
@@ -468,9 +473,10 @@ fun InkPageCanvas(
                             touchInteractingWithBlock = false
                         }
 
+                        val tapInRoot = firstPointer.position + overlayOriginInRoot
                         val hitBlockEntry = if (firstChanges.size == 1) {
-                            blockScreenBounds.entries.firstOrNull { (_, rect) ->
-                                rect.contains(firstPointer.position)
+                            blockRootBounds.entries.firstOrNull { (_, rect) ->
+                                rect.contains(tapInRoot)
                             }
                         } else null
 
@@ -523,11 +529,12 @@ fun InkPageCanvas(
                                 scalePxPerPt = latestLayout.effectiveScalePxPerPt,
                                 hitRadiusPx = lassoHandleHitRadiusPx
                             )
-                            val scale = latestLayout.effectiveScalePxPerPt.coerceAtLeast(1e-4f)
-                            val tapLocalPt = Point2D(
-                                x = (firstPointer.position.x - selMetric.originXPx) / scale,
-                                y = (firstPointer.position.y - selMetric.originYPx) / scale
+                            val tapPageOffset = InkCanvasGeometry.overlayPxToPagePt(
+                                overlayPx = firstPointer.position,
+                                metric = selMetric,
+                                layout = latestLayout
                             )
+                            val tapLocalPt = Point2D(tapPageOffset.x, tapPageOffset.y)
                             hitInsideLassoBounds = hitLassoCorner == null &&
                                 LassoHitTester.isInsideBounds(tapLocalPt, curSelBounds)
 
@@ -714,7 +721,7 @@ fun InkPageCanvas(
                                                 corner = corner,
                                                 pointerScreenPx = ch.position,
                                                 metric = metric,
-                                                scalePxPerPt = latestLayout.effectiveScalePxPerPt
+                                                layout = latestLayout
                                             )
                                         }
                                         pressed.forEach { it.consume() }
@@ -737,12 +744,9 @@ fun InkPageCanvas(
                                     if (maxTravelSq <= tapSlopPx * tapSlopPx) {
                                         latestOnClearLasso()
                                     } else if (poly.size >= 3 && metric != null) {
-                                        val scale = latestLayout.effectiveScalePxPerPt.coerceAtLeast(1e-4f)
                                         val polyPt = poly.map { pt ->
-                                            Point2D(
-                                                x = (pt.x - metric.originXPx) / scale,
-                                                y = (pt.y - metric.originYPx) / scale
-                                            )
+                                            val pagePt = InkCanvasGeometry.overlayPxToPagePt(pt, metric, latestLayout)
+                                            Point2D(pagePt.x, pagePt.y)
                                         }
                                         latestOnLassoPolygon(metric.page.id, polyPt)
                                     }
@@ -769,11 +773,7 @@ fun InkPageCanvas(
                                     ) {
                                         val metric = InkCanvasGeometry.findPageMetricForScreenPoint(latestLayout, initialPressPos)
                                         if (metric != null) {
-                                            val scale = latestLayout.effectiveScalePxPerPt.coerceAtLeast(1e-4f)
-                                            val tapPt = Offset(
-                                                x = (initialPressPos.x - metric.originXPx) / scale,
-                                                y = (initialPressPos.y - metric.originYPx) / scale
-                                            )
+                                            val tapPt = InkCanvasGeometry.overlayPxToPagePt(initialPressPos, metric, latestLayout)
                                             latestOnTapStroke(metric.page.id, tapPt)
                                         }
                                     }
@@ -785,11 +785,7 @@ fun InkPageCanvas(
                                     ) {
                                         val metric = InkCanvasGeometry.findPageMetricForScreenPoint(latestLayout, initialPressPos)
                                         if (metric != null) {
-                                            val scale = latestLayout.effectiveScalePxPerPt.coerceAtLeast(1e-4f)
-                                            val tapPt = Offset(
-                                                x = (initialPressPos.x - metric.originXPx) / scale,
-                                                y = (initialPressPos.y - metric.originYPx) / scale
-                                            )
+                                            val tapPt = InkCanvasGeometry.overlayPxToPagePt(initialPressPos, metric, latestLayout)
                                             latestOnTapStroke(metric.page.id, tapPt)
                                         }
                                     }
@@ -801,317 +797,55 @@ fun InkPageCanvas(
                     }
                 }
         ) {
-            // PASS 1 + PASS 2: Paper Background + Templates + Highlighter Strokes
-            Canvas(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .zIndex(0f)
-            ) {
-                val nativeCanvas = drawContext.canvas.nativeCanvas
-                val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = 0x22888888
-                    style = Paint.Style.STROKE
-                    strokeWidth = 1.5f
-                }
+            val pxPerPt = layout.effectiveScalePxPerPt
 
-                for (metric in visibleMetrics) {
-                    val template = metric.page.templateOverride ?: defaultTemplate
-                    val theme = metric.page.paperThemeOverride ?: defaultPaperTheme
-                    val palette = PaperTemplateRenderer.resolvePalette(
-                        theme = theme,
-                        systemInDarkTheme = systemDark,
-                        amoledDarkPaper = amoledDarkPaper
-                    )
-
-                    nativeCanvas.withSave {
-                        nativeCanvas.translate(metric.originXPx, metric.originYPx)
-                        val pdfIdx = metric.page.backgroundPdfPageIndex
-                        if (pdfIdx != null) {
-                            val placeholderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                                style = Paint.Style.FILL
-                                color = if (palette.isDarkPaper) 0xFF1C1E26.toInt() else 0xFFF4F6FA.toInt()
-                            }
-                            val pdfBitmap = pdfPageBitmaps[pdfIdx]
-                            if (pdfBitmap != null && !pdfBitmap.isRecycled) {
-                                val bmpPaint = Paint(Paint.FILTER_BITMAP_FLAG).apply {
-                                    if (invertPdfInDarkPaper && palette.isDarkPaper) {
-                                        colorFilter = PdfBackgroundRenderer.luminanceInversionColorFilter
-                                    }
-                                }
-                                nativeCanvas.drawBitmap(
-                                    pdfBitmap,
-                                    null,
-                                    RectF(0f, 0f, metric.widthPx, metric.heightPx),
-                                    bmpPaint
-                                )
-                            } else {
-                                nativeCanvas.drawRect(0f, 0f, metric.widthPx, metric.heightPx, placeholderPaint)
-                            }
-                        } else {
-                            PaperTemplateRenderer.drawTemplateOnNativeCanvas(
-                                canvas = nativeCanvas,
-                                widthPt = metric.page.widthPt,
-                                heightPt = metric.page.heightPt,
-                                scalePxPerPt = layout.effectiveScalePxPerPt,
-                                template = template,
-                                palette = palette
-                            )
-                        }
-                        if (pageMode == PageMode.PAGED) {
-                            nativeCanvas.drawRect(0f, 0f, metric.widthPx, metric.heightPx, borderPaint)
-                        }
-                    }
-
-                    val highlighters = strokesByPage[metric.page.id]
-                        .orEmpty()
-                        .filter { it.toolType.isHighlighter }
-
-                    if (highlighters.isNotEmpty()) {
-                        val strokeToScreen = android.graphics.Matrix().apply {
-                            setScale(layout.effectiveScalePxPerPt, layout.effectiveScalePxPerPt)
-                            postTranslate(metric.originXPx, metric.originYPx)
-                        }
-                        nativeCanvas.withSave {
-                            nativeCanvas.clipRect(
-                                metric.originXPx,
-                                metric.originYPx,
-                                metric.rightPx,
-                                metric.bottomPx
-                            )
-                            val layerPaint = Paint().apply {
-                                alpha = if (palette.isDarkPaper) 215 else 255
-                            }
-                            val layerId = nativeCanvas.saveLayer(
-                                metric.originXPx,
-                                metric.originYPx,
-                                metric.rightPx,
-                                metric.bottomPx,
-                                layerPaint
-                            )
-                            try {
-                                for (item in highlighters) {
-                                    val renderStroke = resolveAdaptedStroke(
-                                        item = item,
-                                        isDarkPaper = palette.isDarkPaper,
-                                        cache = adaptedStrokeCache
-                                    )
-                                    val itemMatrix = applyStrokePreviewTransform(
-                                        baseMatrix = strokeToScreen,
-                                        isSelected = item.id in selectedStrokeIds && metric.page.id == lassoPageId,
-                                        dragOffsetPt = lassoDragOffsetPt,
-                                        origBoundsPt = selectionBoundsPt,
-                                        previewResizeBoundsPt = lassoPreviewResizeBoundsPt,
-                                        scalePxPerPt = layout.effectiveScalePxPerPt
-                                    )
-                                    if (item.id in highlightedAudioStrokeIds) {
-                                        drawAudioHalo(
-                                            nativeCanvas = nativeCanvas,
-                                            renderer = canvasStrokeRenderer,
-                                            item = item,
-                                            haloColorArgb = audioHighlightColorArgb,
-                                            matrix = itemMatrix
-                                        )
-                                    }
-                                    nativeCanvas.withSave {
-                                        canvasStrokeRenderer.draw(
-                                            canvas = nativeCanvas,
-                                            stroke = renderStroke,
-                                            strokeToScreenTransform = itemMatrix
-                                        )
-                                    }
-                                }
-                            } finally {
-                                nativeCanvas.restoreToCount(layerId)
-                            }
-                        }
-                    }
-                }
-            }
-
-            // PASS 3: Rich Content Blocks (FLOW blocks first, then FLOATING sorted by zIndex)
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .zIndex(1f)
-            ) {
-                for (metric in visibleMetrics) {
+            // Per-page unified Box: Paper -> Dry Highlighter -> RichContentBlocks -> Dry Opaque Ink
+            for (metric in visibleMetrics) {
+                key(metric.page.id) {
+                    val pageStrokes = strokesByPage[metric.page.id].orEmpty()
+                    val highlighters = pageStrokes.filter { it.toolType.isHighlighter }
+                    val opaqueStrokes = pageStrokes.filterNot { it.toolType.isHighlighter }
                     val pageBlocks = blocksByPage[metric.page.id].orEmpty()
-                    if (pageBlocks.isEmpty()) continue
+                    val pdfBitmap = metric.page.backgroundPdfPageIndex?.let { pdfPageBitmaps[it] }
 
-                    val theme = metric.page.paperThemeOverride ?: defaultPaperTheme
-                    val isDarkPaper = PaperTemplateRenderer.resolvePalette(
-                        theme = theme,
-                        systemInDarkTheme = systemDark,
-                        amoledDarkPaper = amoledDarkPaper
-                    ).isDarkPaper
-
-                    val flowBlocks = pageBlocks.filter {
-                        it.placement == BlockPlacement.FLOW && it.type != ContentBlockType.AUDIO_MARKER
-                    }.sortedBy { it.zIndex }
-                    val floatingBlocks = pageBlocks.filter {
-                        it.placement == BlockPlacement.FLOATING && it.type != ContentBlockType.AUDIO_MARKER
-                    }.sortedBy { it.zIndex }
-
-                    val marginPx = 24f * layout.effectiveScalePxPerPt
-                    val flowWidthDp = with(density) {
-                        ((metric.page.widthPt - 48f).coerceAtLeast(120f) * layout.effectiveScalePxPerPt).toDp()
-                    }
-
-                    // FLOW blocks container inside page top/side margins
-                    if (flowBlocks.isNotEmpty()) {
-                        Column(
-                            modifier = Modifier
-                                .offset {
-                                    IntOffset(
-                                        x = (metric.originXPx + marginPx).roundToInt(),
-                                        y = (metric.originYPx + marginPx).roundToInt()
-                                    )
-                                }
-                                .width(flowWidthDp),
-                            verticalArrangement = Arrangement.spacedBy(
-                                with(density) { (12f * layout.effectiveScalePxPerPt).toDp() }
-                            )
-                        ) {
-                            flowBlocks.forEach { block ->
-                                PageBlockItem(
-                                    block = block,
-                                    metric = metric,
-                                    scalePxPerPt = layout.effectiveScalePxPerPt,
-                                    isDarkPaper = isDarkPaper,
-                                    selectedBlockId = selectedBlockId,
-                                    isInteractive = blocksTakePriority,
-                                    smartLinksEnabled = smartLinksEnabled,
-                                    onSmartLinkError = onSmartLinkError,
-                                    boundsOrigin = Offset(metric.originXPx + marginPx, metric.originYPx + marginPx),
-                                    blockScreenBounds = blockScreenBounds,
-                                    onSelectBlock = onSelectBlock,
-                                    onToggleBlockEditRaw = onToggleBlockEditRaw,
-                                    onUpdateBlockRawContent = onUpdateBlockRawContent,
-                                    onToggleBlockTaskCheckbox = onToggleBlockTaskCheckbox,
-                                    onToggleBlockPlacement = onToggleBlockPlacement,
-                                    onBringBlockToFront = onBringBlockToFront,
-                                    onCropImageBlock = onCropImageBlock,
-                                    onRotateImageBlock = onRotateImageBlock,
-                                    onDuplicateBlock = onDuplicateBlock,
-                                    onDeleteBlock = onDeleteBlock,
-                                    onCommitBlockTransform = onCommitBlockTransform,
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                            }
-                        }
-                    }
-
-                    // FLOATING blocks container anchored to page origin
-                    if (floatingBlocks.isNotEmpty()) {
-                        Box(
-                            modifier = Modifier.offset {
-                                IntOffset(
-                                    x = metric.originXPx.roundToInt(),
-                                    y = metric.originYPx.roundToInt()
-                                )
-                            }
-                        ) {
-                            floatingBlocks.forEach { block ->
-                                PageBlockItem(
-                                    block = block,
-                                    metric = metric,
-                                    scalePxPerPt = layout.effectiveScalePxPerPt,
-                                    isDarkPaper = isDarkPaper,
-                                    selectedBlockId = selectedBlockId,
-                                    isInteractive = blocksTakePriority,
-                                    smartLinksEnabled = smartLinksEnabled,
-                                    onSmartLinkError = onSmartLinkError,
-                                    boundsOrigin = Offset(metric.originXPx, metric.originYPx),
-                                    blockScreenBounds = blockScreenBounds,
-                                    onSelectBlock = onSelectBlock,
-                                    onToggleBlockEditRaw = onToggleBlockEditRaw,
-                                    onUpdateBlockRawContent = onUpdateBlockRawContent,
-                                    onToggleBlockTaskCheckbox = onToggleBlockTaskCheckbox,
-                                    onToggleBlockPlacement = onToggleBlockPlacement,
-                                    onBringBlockToFront = onBringBlockToFront,
-                                    onCropImageBlock = onCropImageBlock,
-                                    onRotateImageBlock = onRotateImageBlock,
-                                    onDuplicateBlock = onDuplicateBlock,
-                                    onDeleteBlock = onDeleteBlock,
-                                    onCommitBlockTransform = onCommitBlockTransform
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            // PASS 4: Opaque Ink Strokes (drawn ON TOP of Content Blocks so annotations sit cleanly above)
-            Canvas(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .zIndex(2f)
-            ) {
-                val nativeCanvas = drawContext.canvas.nativeCanvas
-                for (metric in visibleMetrics) {
-                    val opaqueStrokes = strokesByPage[metric.page.id]
-                        .orEmpty()
-                        .filterNot { it.toolType.isHighlighter }
-                    if (opaqueStrokes.isEmpty()) continue
-
-                    val theme = metric.page.paperThemeOverride ?: defaultPaperTheme
-                    val palette = PaperTemplateRenderer.resolvePalette(
-                        theme = theme,
-                        systemInDarkTheme = systemDark,
-                        amoledDarkPaper = amoledDarkPaper
-                    )
-                    val strokeToScreen = android.graphics.Matrix().apply {
-                        setScale(layout.effectiveScalePxPerPt, layout.effectiveScalePxPerPt)
-                        postTranslate(metric.originXPx, metric.originYPx)
-                    }
-
-                    nativeCanvas.withSave {
-                        nativeCanvas.clipRect(
-                            metric.originXPx,
-                            metric.originYPx,
-                            metric.rightPx,
-                            metric.bottomPx
-                        )
-                        for (item in opaqueStrokes) {
-                            val renderStroke = resolveAdaptedStroke(
-                                item = item,
-                                isDarkPaper = palette.isDarkPaper,
-                                cache = adaptedStrokeCache
-                            )
-                            val itemMatrix = applyStrokePreviewTransform(
-                                baseMatrix = strokeToScreen,
-                                isSelected = item.id in selectedStrokeIds && metric.page.id == lassoPageId,
-                                dragOffsetPt = lassoDragOffsetPt,
-                                origBoundsPt = selectionBoundsPt,
-                                previewResizeBoundsPt = lassoPreviewResizeBoundsPt,
-                                scalePxPerPt = layout.effectiveScalePxPerPt
-                            )
-                            if (item.id in highlightedAudioStrokeIds) {
-                                drawAudioHalo(
-                                    nativeCanvas = nativeCanvas,
-                                    renderer = canvasStrokeRenderer,
-                                    item = item,
-                                    haloColorArgb = audioHighlightColorArgb,
-                                    matrix = itemMatrix
-                                )
-                            }
-                            nativeCanvas.withSave {
-                                canvasStrokeRenderer.draw(
-                                    canvas = nativeCanvas,
-                                    stroke = renderStroke,
-                                    strokeToScreenTransform = itemMatrix
-                                )
-                            }
-                        }
-                    }
-                }
-
-                eraserCursorViewportPx?.let { pos ->
-                    drawCircle(
-                        color = Color(0xFFEF4444).copy(alpha = 0.75f),
-                        radius = eraserRadiusPt * layout.effectiveScalePxPerPt,
-                        center = pos,
-                        style = ComposeStrokeStyle(width = 2.dp.toPx())
+                    PageLayerBox(
+                        metric = metric,
+                        pxPerPt = pxPerPt,
+                        pageMode = pageMode,
+                        defaultTemplate = defaultTemplate,
+                        defaultPaperTheme = defaultPaperTheme,
+                        systemDark = systemDark,
+                        amoledDarkPaper = amoledDarkPaper,
+                        pdfBitmap = pdfBitmap,
+                        invertPdfInDarkPaper = invertPdfInDarkPaper,
+                        highlighters = highlighters,
+                        opaqueStrokes = opaqueStrokes,
+                        pageBlocks = pageBlocks,
+                        adaptedStrokeCache = adaptedStrokeCache,
+                        canvasStrokeRenderer = canvasStrokeRenderer,
+                        selectedStrokeIds = selectedStrokeIds,
+                        isLassoActivePage = metric.page.id == lassoPageId,
+                        lassoDragOffsetPt = lassoDragOffsetPt,
+                        selectionBoundsPt = selectionBoundsPt,
+                        lassoPreviewResizeBoundsPt = lassoPreviewResizeBoundsPt,
+                        highlightedAudioStrokeIds = highlightedAudioStrokeIds,
+                        audioHighlightColorArgb = audioHighlightColorArgb,
+                        selectedBlockId = selectedBlockId,
+                        blocksTakePriority = blocksTakePriority,
+                        smartLinksEnabled = smartLinksEnabled,
+                        onSmartLinkError = onSmartLinkError,
+                        blockRootBounds = blockRootBounds,
+                        onSelectBlock = onSelectBlock,
+                        onToggleBlockEditRaw = onToggleBlockEditRaw,
+                        onUpdateBlockRawContent = onUpdateBlockRawContent,
+                        onToggleBlockTaskCheckbox = onToggleBlockTaskCheckbox,
+                        onToggleBlockPlacement = onToggleBlockPlacement,
+                        onBringBlockToFront = onBringBlockToFront,
+                        onCropImageBlock = onCropImageBlock,
+                        onRotateImageBlock = onRotateImageBlock,
+                        onDuplicateBlock = onDuplicateBlock,
+                        onDeleteBlock = onDeleteBlock,
+                        onCommitBlockTransform = onCommitBlockTransform
                     )
                 }
             }
@@ -1120,7 +854,7 @@ fun InkPageCanvas(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .zIndex(if (blocksTakePriority) 0.5f else 3f)
+                    .zIndex(if (blocksTakePriority) -1f else 3f)
             ) {
                 InProgressStrokes(
                     defaultBrush = if (allowWetInk) displayBrush else null,
@@ -1131,6 +865,24 @@ fun InkPageCanvas(
                         latestOnStrokesFinished(finished, latestLayout)
                     }
                 )
+            }
+
+            // Eraser cursor ring overlay
+            if (eraserCursorViewportPx != null) {
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .zIndex(4f)
+                ) {
+                    eraserCursorViewportPx?.let { pos ->
+                        drawCircle(
+                            color = Color(0xFFEF4444).copy(alpha = 0.75f),
+                            radius = eraserRadiusPt * pxPerPt,
+                            center = pos,
+                            style = ComposeStrokeStyle(width = 2.dp.toPx())
+                        )
+                    }
+                }
             }
 
             // Lasso polygon & selection overlay
@@ -1240,6 +992,311 @@ fun InkPageCanvas(
 }
 
 @Composable
+private fun PageLayerBox(
+    metric: PageLayoutMetric,
+    pxPerPt: Float,
+    pageMode: PageMode,
+    defaultTemplate: PaperTemplate,
+    defaultPaperTheme: PaperTheme,
+    systemDark: Boolean,
+    amoledDarkPaper: Boolean,
+    pdfBitmap: Bitmap?,
+    invertPdfInDarkPaper: Boolean,
+    highlighters: List<PersistedStroke>,
+    opaqueStrokes: List<PersistedStroke>,
+    pageBlocks: List<ContentBlockEntity>,
+    adaptedStrokeCache: MutableMap<Pair<String, Boolean>, Stroke>,
+    canvasStrokeRenderer: CanvasStrokeRenderer,
+    selectedStrokeIds: Set<String>,
+    isLassoActivePage: Boolean,
+    lassoDragOffsetPt: Offset,
+    selectionBoundsPt: Bounds2D?,
+    lassoPreviewResizeBoundsPt: Bounds2D?,
+    highlightedAudioStrokeIds: Set<String>,
+    audioHighlightColorArgb: Int,
+    selectedBlockId: String?,
+    blocksTakePriority: Boolean,
+    smartLinksEnabled: Boolean,
+    onSmartLinkError: (String) -> Unit,
+    blockRootBounds: MutableMap<String, Rect>,
+    onSelectBlock: (String?) -> Unit,
+    onToggleBlockEditRaw: (pageId: String, blockId: String) -> Unit,
+    onUpdateBlockRawContent: (pageId: String, blockId: String, newRaw: String) -> Unit,
+    onToggleBlockTaskCheckbox: (pageId: String, blockId: String, sourceLineIndex: Int) -> Unit,
+    onToggleBlockPlacement: (pageId: String, blockId: String) -> Unit,
+    onBringBlockToFront: (pageId: String, blockId: String) -> Unit,
+    onCropImageBlock: (pageId: String, blockId: String) -> Unit,
+    onRotateImageBlock: (pageId: String, blockId: String) -> Unit,
+    onDuplicateBlock: (pageId: String, blockId: String) -> Unit,
+    onDeleteBlock: (pageId: String, blockId: String) -> Unit,
+    onCommitBlockTransform: (pageId: String, blockId: String, xPt: Float, yPt: Float, widthPt: Float, heightPt: Float) -> Unit
+) {
+    val density = LocalDensity.current
+    val pageWidthDp = with(density) { metric.widthPx.toDp() }
+    val pageHeightDp = with(density) { metric.heightPx.toDp() }
+    val template = metric.page.templateOverride ?: defaultTemplate
+    val theme = metric.page.paperThemeOverride ?: defaultPaperTheme
+    val palette = PaperTemplateRenderer.resolvePalette(
+        theme = theme,
+        systemInDarkTheme = systemDark,
+        amoledDarkPaper = amoledDarkPaper
+    )
+    val pageStrokeMatrix = remember(pxPerPt) {
+        android.graphics.Matrix().apply { setScale(pxPerPt, pxPerPt) }
+    }
+
+    Box(
+        modifier = Modifier
+            .size(width = pageWidthDp, height = pageHeightDp)
+            .graphicsLayer {
+                translationX = metric.originXPx
+                translationY = metric.originYPx
+                clip = true
+                shape = RectangleShape
+            }
+            .zIndex(0f)
+    ) {
+        // 1. Paper Background / Template / Imported PDF Bitmap
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val nativeCanvas = drawContext.canvas.nativeCanvas
+            val pdfIdx = metric.page.backgroundPdfPageIndex
+            if (pdfIdx != null) {
+                if (pdfBitmap != null && !pdfBitmap.isRecycled) {
+                    val bmpPaint = Paint(Paint.FILTER_BITMAP_FLAG).apply {
+                        if (invertPdfInDarkPaper && palette.isDarkPaper) {
+                            colorFilter = PdfBackgroundRenderer.luminanceInversionColorFilter
+                        }
+                    }
+                    nativeCanvas.drawBitmap(
+                        pdfBitmap,
+                        null,
+                        RectF(0f, 0f, metric.widthPx, metric.heightPx),
+                        bmpPaint
+                    )
+                } else {
+                    val placeholderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        style = Paint.Style.FILL
+                        color = if (palette.isDarkPaper) 0xFF1C1E26.toInt() else 0xFFF4F6FA.toInt()
+                    }
+                    nativeCanvas.drawRect(0f, 0f, metric.widthPx, metric.heightPx, placeholderPaint)
+                }
+            } else {
+                PaperTemplateRenderer.drawTemplateOnNativeCanvas(
+                    canvas = nativeCanvas,
+                    widthPt = metric.page.widthPt,
+                    heightPt = metric.page.heightPt,
+                    scalePxPerPt = pxPerPt,
+                    template = template,
+                    palette = palette
+                )
+            }
+            if (pageMode == PageMode.PAGED) {
+                val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = 0x22888888
+                    style = Paint.Style.STROKE
+                    strokeWidth = 1.5f
+                }
+                nativeCanvas.drawRect(0f, 0f, metric.widthPx, metric.heightPx, borderPaint)
+            }
+        }
+
+        // 2. Dry Highlighter Strokes (composited behind content blocks and opaque ink)
+        if (highlighters.isNotEmpty()) {
+            PageDryStrokesCanvas(
+                strokes = highlighters,
+                isHighlighterLayer = true,
+                isDarkPaper = palette.isDarkPaper,
+                pageStrokeMatrix = pageStrokeMatrix,
+                pxPerPt = pxPerPt,
+                adaptedStrokeCache = adaptedStrokeCache,
+                canvasStrokeRenderer = canvasStrokeRenderer,
+                selectedStrokeIds = selectedStrokeIds,
+                isLassoActivePage = isLassoActivePage,
+                lassoDragOffsetPt = lassoDragOffsetPt,
+                selectionBoundsPt = selectionBoundsPt,
+                lassoPreviewResizeBoundsPt = lassoPreviewResizeBoundsPt,
+                highlightedAudioStrokeIds = highlightedAudioStrokeIds,
+                audioHighlightColorArgb = audioHighlightColorArgb
+            )
+        }
+
+        // 3. Rich Content Blocks (FLOW + FLOATING positioned using the exact same pxPerPt)
+        if (pageBlocks.isNotEmpty()) {
+            val flowBlocks = pageBlocks.filter {
+                it.placement == BlockPlacement.FLOW && it.type != ContentBlockType.AUDIO_MARKER
+            }.sortedBy { it.zIndex }
+            val floatingBlocks = pageBlocks.filter {
+                it.placement == BlockPlacement.FLOATING && it.type != ContentBlockType.AUDIO_MARKER
+            }.sortedBy { it.zIndex }
+
+            val marginPx = 24f * pxPerPt
+            val flowWidthDp = with(density) {
+                ((metric.page.widthPt - 48f).coerceAtLeast(120f) * pxPerPt).toDp()
+            }
+
+            if (flowBlocks.isNotEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .graphicsLayer {
+                            translationX = marginPx
+                            translationY = marginPx
+                        }
+                        .width(flowWidthDp),
+                    verticalArrangement = Arrangement.spacedBy(
+                        with(density) { (12f * pxPerPt).toDp() }
+                    )
+                ) {
+                    flowBlocks.forEach { block ->
+                        PageBlockItem(
+                            block = block,
+                            metric = metric,
+                            scalePxPerPt = pxPerPt,
+                            isDarkPaper = palette.isDarkPaper,
+                            selectedBlockId = selectedBlockId,
+                            isInteractive = blocksTakePriority,
+                            smartLinksEnabled = smartLinksEnabled,
+                            onSmartLinkError = onSmartLinkError,
+                            blockRootBounds = blockRootBounds,
+                            onSelectBlock = onSelectBlock,
+                            onToggleBlockEditRaw = onToggleBlockEditRaw,
+                            onUpdateBlockRawContent = onUpdateBlockRawContent,
+                            onToggleBlockTaskCheckbox = onToggleBlockTaskCheckbox,
+                            onToggleBlockPlacement = onToggleBlockPlacement,
+                            onBringBlockToFront = onBringBlockToFront,
+                            onCropImageBlock = onCropImageBlock,
+                            onRotateImageBlock = onRotateImageBlock,
+                            onDuplicateBlock = onDuplicateBlock,
+                            onDeleteBlock = onDeleteBlock,
+                            onCommitBlockTransform = onCommitBlockTransform,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+            }
+
+            if (floatingBlocks.isNotEmpty()) {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    floatingBlocks.forEach { block ->
+                        PageBlockItem(
+                            block = block,
+                            metric = metric,
+                            scalePxPerPt = pxPerPt,
+                            isDarkPaper = palette.isDarkPaper,
+                            selectedBlockId = selectedBlockId,
+                            isInteractive = blocksTakePriority,
+                            smartLinksEnabled = smartLinksEnabled,
+                            onSmartLinkError = onSmartLinkError,
+                            blockRootBounds = blockRootBounds,
+                            onSelectBlock = onSelectBlock,
+                            onToggleBlockEditRaw = onToggleBlockEditRaw,
+                            onUpdateBlockRawContent = onUpdateBlockRawContent,
+                            onToggleBlockTaskCheckbox = onToggleBlockTaskCheckbox,
+                            onToggleBlockPlacement = onToggleBlockPlacement,
+                            onBringBlockToFront = onBringBlockToFront,
+                            onCropImageBlock = onCropImageBlock,
+                            onRotateImageBlock = onRotateImageBlock,
+                            onDuplicateBlock = onDuplicateBlock,
+                            onDeleteBlock = onDeleteBlock,
+                            onCommitBlockTransform = onCommitBlockTransform
+                        )
+                    }
+                }
+            }
+        }
+
+        // 4. Dry Opaque Ink Strokes (drawn on top of content blocks)
+        if (opaqueStrokes.isNotEmpty()) {
+            PageDryStrokesCanvas(
+                strokes = opaqueStrokes,
+                isHighlighterLayer = false,
+                isDarkPaper = palette.isDarkPaper,
+                pageStrokeMatrix = pageStrokeMatrix,
+                pxPerPt = pxPerPt,
+                adaptedStrokeCache = adaptedStrokeCache,
+                canvasStrokeRenderer = canvasStrokeRenderer,
+                selectedStrokeIds = selectedStrokeIds,
+                isLassoActivePage = isLassoActivePage,
+                lassoDragOffsetPt = lassoDragOffsetPt,
+                selectionBoundsPt = selectionBoundsPt,
+                lassoPreviewResizeBoundsPt = lassoPreviewResizeBoundsPt,
+                highlightedAudioStrokeIds = highlightedAudioStrokeIds,
+                audioHighlightColorArgb = audioHighlightColorArgb
+            )
+        }
+    }
+}
+
+@Composable
+private fun PageDryStrokesCanvas(
+    strokes: List<PersistedStroke>,
+    isHighlighterLayer: Boolean,
+    isDarkPaper: Boolean,
+    pageStrokeMatrix: android.graphics.Matrix,
+    pxPerPt: Float,
+    adaptedStrokeCache: MutableMap<Pair<String, Boolean>, Stroke>,
+    canvasStrokeRenderer: CanvasStrokeRenderer,
+    selectedStrokeIds: Set<String>,
+    isLassoActivePage: Boolean,
+    lassoDragOffsetPt: Offset,
+    selectionBoundsPt: Bounds2D?,
+    lassoPreviewResizeBoundsPt: Bounds2D?,
+    highlightedAudioStrokeIds: Set<String>,
+    audioHighlightColorArgb: Int
+) {
+    Canvas(modifier = Modifier.fillMaxSize()) {
+        val nativeCanvas = drawContext.canvas.nativeCanvas
+        val drawContent: () -> Unit = {
+            for (item in strokes) {
+                val renderStroke = resolveAdaptedStroke(
+                    item = item,
+                    isDarkPaper = isDarkPaper,
+                    cache = adaptedStrokeCache
+                )
+                val itemMatrix = applyStrokePreviewTransform(
+                    baseMatrix = pageStrokeMatrix,
+                    isSelected = item.id in selectedStrokeIds && isLassoActivePage,
+                    dragOffsetPt = lassoDragOffsetPt,
+                    origBoundsPt = selectionBoundsPt,
+                    previewResizeBoundsPt = lassoPreviewResizeBoundsPt,
+                    scalePxPerPt = pxPerPt
+                )
+                if (item.id in highlightedAudioStrokeIds) {
+                    drawAudioHalo(
+                        nativeCanvas = nativeCanvas,
+                        renderer = canvasStrokeRenderer,
+                        item = item,
+                        haloColorArgb = audioHighlightColorArgb,
+                        matrix = itemMatrix
+                    )
+                }
+                nativeCanvas.withSave {
+                    nativeCanvas.concat(itemMatrix)
+                    canvasStrokeRenderer.draw(
+                        canvas = nativeCanvas,
+                        stroke = renderStroke,
+                        strokeToScreenTransform = itemMatrix
+                    )
+                }
+            }
+        }
+
+        if (isHighlighterLayer) {
+            val layerPaint = Paint().apply {
+                alpha = if (isDarkPaper) 215 else 255
+            }
+            val layerId = nativeCanvas.saveLayer(0f, 0f, size.width, size.height, layerPaint)
+            try {
+                drawContent()
+            } finally {
+                nativeCanvas.restoreToCount(layerId)
+            }
+        } else {
+            drawContent()
+        }
+    }
+}
+
+@Composable
 private fun PageBlockItem(
     block: ContentBlockEntity,
     metric: PageLayoutMetric,
@@ -1249,8 +1306,7 @@ private fun PageBlockItem(
     isInteractive: Boolean,
     smartLinksEnabled: Boolean,
     onSmartLinkError: (String) -> Unit,
-    boundsOrigin: Offset,
-    blockScreenBounds: MutableMap<String, Rect>,
+    blockRootBounds: MutableMap<String, Rect>,
     onSelectBlock: (String?) -> Unit,
     onToggleBlockEditRaw: (pageId: String, blockId: String) -> Unit,
     onUpdateBlockRawContent: (pageId: String, blockId: String, newRaw: String) -> Unit,
@@ -1266,7 +1322,7 @@ private fun PageBlockItem(
 ) {
     DisposableEffect(block.id) {
         onDispose {
-            blockScreenBounds.remove(block.id)
+            blockRootBounds.remove(block.id)
         }
     }
 
@@ -1300,7 +1356,7 @@ private fun PageBlockItem(
             onCommitBlockTransform(metric.page.id, block.id, x, y, w, h)
         },
         modifier = modifier.onGloballyPositioned { coords ->
-            blockScreenBounds[block.id] = coords.boundsInParent().translate(boundsOrigin)
+            blockRootBounds[block.id] = coords.boundsInRoot()
         }
     )
 }
@@ -1320,11 +1376,11 @@ private fun computeResizedLassoBounds(
     corner: LassoResizeCorner,
     pointerScreenPx: Offset,
     metric: PageLayoutMetric,
-    scalePxPerPt: Float
+    layout: DocumentLayoutSnapshot
 ): Bounds2D {
-    val scale = scalePxPerPt.coerceAtLeast(1e-4f)
-    val ptX = (pointerScreenPx.x - metric.originXPx) / scale
-    val ptY = (pointerScreenPx.y - metric.originYPx) / scale
+    val pagePt = InkCanvasGeometry.overlayPxToPagePt(pointerScreenPx, metric, layout)
+    val ptX = pagePt.x
+    val ptY = pagePt.y
     val w0 = orig.width.coerceAtLeast(1f)
     val h0 = orig.height.coerceAtLeast(1f)
     val minEdge = com.notebringer.app.data.ink.LassoEngine.MIN_SELECTION_EDGE_PT
@@ -1402,6 +1458,7 @@ private fun drawAudioHalo(
     )
     val haloStroke = item.stroke.copy(brush = haloBrush)
     nativeCanvas.withSave {
+        nativeCanvas.concat(matrix)
         renderer.draw(nativeCanvas, haloStroke, matrix)
     }
 }
@@ -1413,15 +1470,8 @@ private fun dispatchEraseSegment(
     onEraseSegment: (pageId: String, startPagePt: Offset, endPagePt: Offset) -> Unit
 ) {
     val targetMetric = InkCanvasGeometry.findPageMetricForScreenPoint(layout, endScreenPx) ?: return
-    val scale = layout.effectiveScalePxPerPt.coerceAtLeast(1e-4f)
-    val startLocalPt = Offset(
-        x = (startScreenPx.x - targetMetric.originXPx) / scale,
-        y = (startScreenPx.y - targetMetric.originYPx) / scale
-    )
-    val endLocalPt = Offset(
-        x = (endScreenPx.x - targetMetric.originXPx) / scale,
-        y = (endScreenPx.y - targetMetric.originYPx) / scale
-    )
+    val startLocalPt = InkCanvasGeometry.overlayPxToPagePt(startScreenPx, targetMetric, layout)
+    val endLocalPt = InkCanvasGeometry.overlayPxToPagePt(endScreenPx, targetMetric, layout)
     onEraseSegment(targetMetric.page.id, startLocalPt, endLocalPt)
 }
 

@@ -90,6 +90,7 @@ class ThumbnailGenerator @Inject constructor() {
                 for (item in highlighters) {
                     val renderStroke = InkBrushFactory.adaptStrokeForPaper(item, palette.isDarkPaper)
                     canvas.withSave {
+                        canvas.concat(strokeToScreen)
                         strokeRenderer.draw(canvas, renderStroke, strokeToScreen)
                     }
                 }
@@ -101,6 +102,7 @@ class ThumbnailGenerator @Inject constructor() {
         for (item in opaqueStrokes) {
             val renderStroke = InkBrushFactory.adaptStrokeForPaper(item, palette.isDarkPaper)
             canvas.withSave {
+                canvas.concat(strokeToScreen)
                 strokeRenderer.draw(canvas, renderStroke, strokeToScreen)
             }
         }
