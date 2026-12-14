@@ -262,7 +262,8 @@ object ShapeSnapRecognizer {
             val dot = ux * hx + uy * hy
             if (dot > -0.25f) continue // Hook must angle back toward shaft tail
 
-            val score = shaftFit.rmsRatio
+            // Prefer minimal shaft deviation while breaking near-zero ties in favor of the full shaft apex
+            val score = shaftFit.rmsRatio * 2f - shaftFrac * 0.015f
             if (score < bestScore) {
                 bestScore = score
                 bestTipIdx = k

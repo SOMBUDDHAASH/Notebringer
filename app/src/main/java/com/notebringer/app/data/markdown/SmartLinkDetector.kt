@@ -32,7 +32,7 @@ data class DetectedSmartLink(
  */
 object SmartLinkDetector {
 
-    private val urlRegex = Regex("https?://[^\\s<>()\\[\\]\"']+")
+    private val urlRegex = Regex("https?://[^\\s<>\\[\\]\"']+")
 
     // Conservative phone rules:
     // 1) International prefix +CC followed by digit groups (+91 98765 43210, +1-800-555-0199)
@@ -234,9 +234,13 @@ object SmartLinkDetector {
 
     private fun hasDisqualifyingPhoneNeighbor(text: String, start: Int, end: Int): Boolean {
         val before = text.getOrNull(start - 1)
+        val beforePrev = text.getOrNull(start - 2)
         val after = text.getOrNull(end)
-        if (before != null && (before.isLetterOrDigit() || before == '_' || before == '.' || before == '/' || before == '-')) return true
-        if (after != null && (after.isLetterOrDigit() || after == '_' || after == '.' || after == '/' || after == '-')) return true
+        val afterNext = text.getOrNull(end + 1)
+        if (before != null && (before.isLetterOrDigit() || before == '_' || before == '/' || before == '-')) return true
+        if (before == '.' && beforePrev?.isDigit() == true) return true
+        if (after != null && (after.isLetterOrDigit() || after == '_' || after == '/' || after == '-')) return true
+        if (after == '.' && afterNext?.isDigit() == true) return true
         return false
     }
 
