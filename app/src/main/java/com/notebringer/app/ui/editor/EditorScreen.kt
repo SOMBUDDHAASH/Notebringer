@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -46,6 +47,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -53,6 +55,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.layout.boundsInParent
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -393,6 +396,8 @@ fun EditorScreen(
             }
         } else {
             var overlayRect by remember { mutableStateOf<Rect?>(null) }
+            var toolbarOffsetX by rememberSaveable(viewModel.noteId) { mutableStateOf(0f) }
+            var toolbarOffsetY by rememberSaveable(viewModel.noteId) { mutableStateOf(0f) }
             val maskPath = remember(overlayRect) {
                 overlayRect?.let { rect -> Path().apply { addRect(rect) } }
             }
@@ -424,7 +429,11 @@ fun EditorScreen(
                     onAddTextBox = viewModel::addTextBoxOnActivePage,
                     onInsertImage = triggerInsertImage,
                     onSaveFavorite = viewModel::saveCurrentAsPreset,
-                    onToggleCollapsed = viewModel::toggleToolbarCollapsed
+                    onToggleCollapsed = viewModel::toggleToolbarCollapsed,
+                    onDrag = { dx, dy ->
+                        toolbarOffsetX += dx
+                        toolbarOffsetY += dy
+                    }
                 )
             }
 
@@ -639,6 +648,7 @@ fun EditorScreen(
                         modifier = Modifier
                             .align(Alignment.TopCenter)
                             .fillMaxWidth()
+                            .offset { IntOffset(toolbarOffsetX.toInt(), toolbarOffsetY.toInt()) }
                             .padding(horizontal = 12.dp, vertical = 8.dp)
                             .onGloballyPositioned { coords ->
                                 overlayRect = coords.boundsInParent()

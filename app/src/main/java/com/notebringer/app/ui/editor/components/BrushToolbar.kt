@@ -17,6 +17,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BookmarkAdd
+import androidx.compose.material.icons.rounded.DragHandle
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
@@ -30,6 +31,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.painter.Painter
@@ -58,6 +61,7 @@ fun BrushToolbar(
     onInsertImage: () -> Unit = {},
     onSaveFavorite: () -> Unit,
     onToggleCollapsed: () -> Unit,
+    onDrag: (Float, Float) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     Surface(
@@ -89,6 +93,17 @@ fun BrushToolbar(
                     },
                     style = MaterialTheme.typography.labelMedium
                 )
+                IconButton(
+                    onClick = {},
+                    modifier = Modifier.size(30.dp).pointerInput(Unit) {
+                        detectDragGestures { change, dragAmount ->
+                            change.consume()
+                            onDrag(dragAmount.x, dragAmount.y)
+                        }
+                    }
+                ) {
+                    Icon(Icons.Rounded.DragHandle, contentDescription = "Move toolbar")
+                }
                 IconButton(onClick = onToggleCollapsed, modifier = Modifier.size(30.dp)) {
                     Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "Expand toolbar")
                 }
@@ -107,6 +122,17 @@ fun BrushToolbar(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(spacing)
                 ) {
+                    IconButton(
+                        onClick = {},
+                        modifier = Modifier.size(32.dp).pointerInput(Unit) {
+                            detectDragGestures { change, dragAmount ->
+                                change.consume()
+                                onDrag(dragAmount.x, dragAmount.y)
+                            }
+                        }
+                    ) {
+                        Icon(Icons.Rounded.DragHandle, contentDescription = "Move toolbar")
+                    }
                     InkToolType.entries.forEach { tool ->
                         val selected = activeToolMode == ActiveToolMode.BRUSH && activeInkTool == tool
                         ToolIconButton(
