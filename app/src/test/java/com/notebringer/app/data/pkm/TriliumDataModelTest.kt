@@ -195,4 +195,39 @@ class TriliumDataModelTest {
         assertFalse(backlinks[1].viaWikiLink)
         assertEquals(listOf("seeAlso"), backlinks[1].relationNames)
     }
+
+    @Test
+    fun `explicit root branch overrides stale legacy folderId and parentNoteId during attribute inheritance`() {
+        val oldFolder = NoteEntity(id = "f_old", isFolder = true, title = "Old Folder")
+        val movedNote = NoteEntity(
+            id = "n_moved",
+            folderId = "f_old",
+            parentNoteId = "f_old",
+            title = "Moved To Root"
+        )
+        val branches = listOf(
+            BranchEntity(branchId = "b_old", noteId = "f_old", parentNoteId = null),
+            BranchEntity(branchId = "b_moved", noteId = "n_moved", parentNoteId = null)
+        )
+        val attrs = listOf(
+            AttributeEntity(
+                id = "a_old",
+                noteId = "f_old",
+                type = AttributeType.LABEL,
+                name = "legacy",
+                value = "shouldNotLeak",
+                isInheritable = true
+            )
+        )
+
+        val resolved = AttributeInheritanceResolver.resolveForNote(
+            noteId = "n_moved",
+            notesById = listOf(oldFolder, movedNote).associateBy { it.id },
+            branches = branches,
+            attributes = attrs
+        )
+
+        assertTrue(resolved.inherited.isEmpty())
+        assertNull(resolved.getLabelValue("legacy"))
+    }
 }

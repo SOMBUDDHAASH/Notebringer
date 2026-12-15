@@ -8,6 +8,7 @@ import android.graphics.Matrix
 import android.media.ExifInterface
 import android.net.Uri
 import android.os.Build
+import com.notebringer.app.data.backup.VaultMutationCoordinator
 import com.notebringer.app.data.local.storage.VaultStorageManager
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
@@ -36,7 +37,8 @@ data class ImportedImageResult(
 @Singleton
 class ImageImportManager @Inject constructor(
     @ApplicationContext private val context: Context,
-    private val vaultStorageManager: VaultStorageManager
+    private val vaultStorageManager: VaultStorageManager,
+    private val vaultMutationCoordinator: VaultMutationCoordinator
 ) {
 
     suspend fun importImageUri(
@@ -116,18 +118,20 @@ class ImageImportManager @Inject constructor(
                 oriented
             }
 
-            vaultStorageManager.ensureNoteDirectory(noteId)
-            val relativePath = vaultStorageManager.defaultAssetRelativePath(noteId, "$blockId.webp")
-            val targetFile = vaultStorageManager.resolveVaultFile(relativePath)
-            writeWebpAtomically(targetFile, finalBitmap)
+            vaultMutationCoordinator.withVaultWriteLock {
+                vaultStorageManager.ensureNoteDirectory(noteId)
+                val relativePath = vaultStorageManager.defaultAssetRelativePath(noteId, "$blockId.webp")
+                val targetFile = vaultStorageManager.resolveVaultFile(relativePath)
+                writeWebpAtomically(targetFile, finalBitmap)
 
-            Result.success(
-                ImportedImageResult(
-                    relativePath = relativePath,
-                    pixelWidth = finalBitmap.width,
-                    pixelHeight = finalBitmap.height
+                Result.success(
+                    ImportedImageResult(
+                        relativePath = relativePath,
+                        pixelWidth = finalBitmap.width,
+                        pixelHeight = finalBitmap.height
+                    )
                 )
-            )
+            }
         } catch (t: Throwable) {
             Result.failure(t)
         } finally {

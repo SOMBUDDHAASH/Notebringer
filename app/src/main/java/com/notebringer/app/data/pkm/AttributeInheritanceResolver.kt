@@ -95,15 +95,16 @@ object AttributeInheritanceResolver {
             n != null && !n.isTrashed && (branch.parentNoteId == null || (p != null && !p.isTrashed))
         }
 
+        val notesWithExplicitBranch = activeBranches.mapTo(HashSet()) { it.noteId }
         val parentIdsByChildId = HashMap<String, MutableList<String>>()
         for (branch in activeBranches) {
             val pid = branch.parentNoteId ?: continue
             val list = parentIdsByChildId.getOrPut(branch.noteId) { mutableListOf() }
             if (pid !in list) list += pid
         }
-        // Fallback if a legacy caller created a NoteEntity with parentNoteId/folderId but no BranchEntity yet
+        // Fallback only when a unit test or unmigrated row has zero BranchEntity records at all
         for ((id, note) in notesById) {
-            if (note.isTrashed || id in parentIdsByChildId) continue
+            if (note.isTrashed || id in notesWithExplicitBranch) continue
             val fallbackParent = note.parentNoteId ?: note.folderId
             if (fallbackParent != null && fallbackParent != id) {
                 val p = notesById[fallbackParent]

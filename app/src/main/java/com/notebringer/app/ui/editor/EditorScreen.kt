@@ -5,7 +5,6 @@ import android.app.Activity
 import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -75,6 +74,7 @@ import com.notebringer.app.data.local.entity.PaperTemplate
 import com.notebringer.app.data.local.entity.PaperTheme
 import com.notebringer.app.data.media.ImageBlockMetadata
 import com.notebringer.app.data.pdf.ExportPdfOptions
+import com.notebringer.app.data.security.SecureWindowFlagController
 import com.notebringer.app.ui.components.BranchTargetPickerDialog
 import com.notebringer.app.ui.editor.blocks.PasteFromAiSheet
 import com.notebringer.app.ui.editor.canvas.InkPageCanvas
@@ -186,14 +186,23 @@ fun EditorScreen(
         }
     }
 
-    DisposableEffect(uiState.note?.isLocked, activity) {
+    val secureWindowToken = remember { java.util.UUID.randomUUID().toString() }
+    val isLockedNote = uiState.note?.isLocked == true
+    DisposableEffect(isLockedNote, activity, lifecycleOwner) {
         val win = activity?.window
-        if (win != null && uiState.note?.isLocked == true) {
-            win.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        if (win != null && isLockedNote) {
+            SecureWindowFlagController.acquire(win, secureWindowToken)
         }
+        val secureLifecycleObserver = LifecycleEventObserver { _, event ->
+            if (win != null && isLockedNote && event == Lifecycle.Event.ON_RESUME) {
+                SecureWindowFlagController.reapplyIfSecured(win)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(secureLifecycleObserver)
         onDispose {
+            lifecycleOwner.lifecycle.removeObserver(secureLifecycleObserver)
             if (win != null) {
-                win.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                SecureWindowFlagController.release(win, secureWindowToken)
             }
         }
     }

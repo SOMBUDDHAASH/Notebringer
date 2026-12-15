@@ -62,6 +62,13 @@ fun LockedNoteCover(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center
             )
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = "App Lock hides search matches, previews, and screenshots in-app. Database and vault files remain unencrypted in local storage and ZIP/folder backups.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center
+            )
             Spacer(Modifier.height(24.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 OutlinedButton(onClick = onBack) {

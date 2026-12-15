@@ -36,6 +36,9 @@ interface NoteDao {
     )
     fun observeAllActiveNotes(): Flow<List<NoteWithTags>>
 
+    @Query("SELECT * FROM notes")
+    suspend fun getAllNotes(): List<NoteEntity>
+
     @Transaction
     @Query(
         """
@@ -44,10 +47,10 @@ interface NoteDao {
         WHERE notes.is_trashed = 0
           AND notes.is_folder = 0
           AND (
-              (:folderId IS NULL AND notes.folder_id IS NULL AND (branches.branch_id IS NULL OR branches.parent_note_id IS NULL))
-              OR (:folderId IS NOT NULL AND (notes.folder_id = :folderId OR branches.parent_note_id = :folderId))
+              (:folderId IS NULL AND (branches.parent_note_id IS NULL OR branches.branch_id IS NULL))
+              OR (:folderId IS NOT NULL AND branches.parent_note_id = :folderId)
           )
-        ORDER BY notes.is_pinned DESC, notes.updated_at DESC
+        ORDER BY notes.is_pinned DESC, branches.note_position ASC, notes.updated_at DESC
         """
     )
     fun observeNotesInFolder(folderId: String?): Flow<List<NoteWithTags>>
@@ -188,11 +191,13 @@ interface NoteDao {
     @Query("DELETE FROM notes WHERE is_trashed = 1")
     suspend fun emptyTrash()
 
+    @Transaction
     @Query(
         """
-        SELECT * FROM notes
-        WHERE parent_note_id = :parentNoteId AND is_trashed = 0
-        ORDER BY is_pinned DESC, updated_at DESC
+        SELECT DISTINCT notes.* FROM notes
+        INNER JOIN branches ON notes.id = branches.note_id
+        WHERE branches.parent_note_id = :parentNoteId AND notes.is_trashed = 0
+        ORDER BY notes.is_pinned DESC, branches.note_position ASC, notes.updated_at DESC
         """
     )
     fun observeChildNotes(parentNoteId: String): Flow<List<NoteEntity>>
@@ -201,7 +206,7 @@ interface NoteDao {
         """
         SELECT * FROM notes
         WHERE is_trashed = 0
-        ORDER BY parent_note_id ASC, is_pinned DESC, title COLLATE NOCASE ASC
+        ORDER BY is_pinned DESC, title COLLATE NOCASE ASC
         """
     )
     fun observeActiveNoteHierarchy(): Flow<List<NoteEntity>>

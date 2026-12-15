@@ -1,6 +1,7 @@
 package com.notebringer.app.data.repository
 
 import androidx.room.withTransaction
+import com.notebringer.app.data.backup.VaultMutationCoordinator
 import com.notebringer.app.data.local.NotebringerDatabase
 import com.notebringer.app.data.local.dao.AttributeDao
 import com.notebringer.app.data.local.dao.NoteDao
@@ -20,7 +21,8 @@ class TagRepository @Inject constructor(
     private val tagDao: TagDao,
     private val attributeDao: AttributeDao,
     private val noteDao: NoteDao,
-    private val tagsCacheSyncHelper: TagsCacheSyncHelper
+    private val tagsCacheSyncHelper: TagsCacheSyncHelper,
+    private val vaultMutationCoordinator: VaultMutationCoordinator
 ) {
     fun observeAllTags(): Flow<List<TagEntity>> = tagDao.observeAllTags()
 
@@ -33,36 +35,46 @@ class TagRepository @Inject constructor(
     suspend fun createOrGetTag(name: String, colorArgb: Int): TagEntity? {
         val trimmed = name.trim()
         if (trimmed.isEmpty()) return null
-        val existing = tagDao.getByName(trimmed)
-        if (existing != null) return existing
-        val created = TagEntity(
-            id = newVaultId(),
-            name = trimmed,
-            colorArgb = colorArgb
-        )
-        tagDao.upsert(created)
-        return created
+        return vaultMutationCoordinator.withVaultWriteLock {
+            database.withTransaction {
+                val existing = tagDao.getByName(trimmed)
+                if (existing != null) return@withTransaction existing
+                val created = TagEntity(
+                    id = newVaultId(),
+                    name = trimmed,
+                    colorArgb = colorArgb
+                )
+                tagDao.upsert(created)
+                created
+            }
+        }
     }
 
     suspend fun attachTagToNote(noteId: String, tagId: String) {
-        database.withTransaction {
-            tagDao.attachTag(NoteTagCrossRef(noteId = noteId, tagId = tagId))
-            tagsCacheSyncHelper.syncSubtree(noteId)
+        vaultMutationCoordinator.withVaultWriteLock {
+            database.withTransaction {
+                tagDao.attachTag(NoteTagCrossRef(noteId = noteId, tagId = tagId))
+                tagsCacheSyncHelper.syncSubtree(noteId)
+            }
         }
     }
 
     suspend fun detachTagFromNote(noteId: String, tagId: String) {
-        database.withTransaction {
-            tagDao.detachTag(noteId = noteId, tagId = tagId)
-            tagsCacheSyncHelper.syncSubtree(noteId)
+        vaultMutationCoordinator.withVaultWriteLock {
+            database.withTransaction {
+                tagDao.detachTag(noteId = noteId, tagId = tagId)
+                tagsCacheSyncHelper.syncSubtree(noteId)
+            }
         }
     }
 
     suspend fun deleteTag(tagId: String) {
-        database.withTransaction {
-            val affectedNoteIds = tagDao.getNoteIdsForTag(tagId)
-            tagDao.deleteById(tagId)
-            affectedNoteIds.forEach { tagsCacheSyncHelper.syncSubtree(it) }
+        vaultMutationCoordinator.withVaultWriteLock {
+            database.withTransaction {
+                val affectedNoteIds = tagDao.getNoteIdsForTag(tagId)
+                tagDao.deleteById(tagId)
+                affectedNoteIds.forEach { tagsCacheSyncHelper.syncSubtree(it) }
+            }
         }
     }
 
@@ -76,7 +88,8 @@ class TagRepository @Inject constructor(
         val cleanValue = rawValue.trim()
         if (cleanName.isEmpty()) return false
 
-        database.withTransaction {
+        return vaultMutationCoordinator.withVaultWriteLock {
+            database.withTransaction {
             val existing = attributeDao.findByTypeAndName(noteId, AttributeType.LABEL, cleanName)
             val entity = if (existing != null) {
                 existing.copy(
@@ -99,8 +112,9 @@ class TagRepository @Inject constructor(
             attributeDao.upsert(entity)
             noteDao.touchUpdatedAt(noteId, System.currentTimeMillis())
             tagsCacheSyncHelper.syncSubtree(noteId)
+            true
+            }
         }
-        return true
     }
 
     suspend fun addRelationAttribute(
@@ -111,10 +125,11 @@ class TagRepository @Inject constructor(
     ): Boolean {
         val cleanName = rawRelationName.trim().removePrefix("~").removePrefix("#").trim()
         if (cleanName.isEmpty() || targetNoteId.isBlank() || targetNoteId == noteId) return false
-        val target = noteDao.getById(targetNoteId) ?: return false
-        if (target.isTrashed) return false
 
-        database.withTransaction {
+        return vaultMutationCoordinator.withVaultWriteLock {
+            database.withTransaction {
+            val target = noteDao.getById(targetNoteId) ?: return@withTransaction false
+            if (target.isTrashed) return@withTransaction false
             val existing = attributeDao.findRelation(noteId, cleanName, targetNoteId)
             val entity = if (existing != null) {
                 existing.copy(isInheritable = isInheritable)
@@ -133,8 +148,9 @@ class TagRepository @Inject constructor(
             attributeDao.upsert(entity)
             noteDao.touchUpdatedAt(noteId, System.currentTimeMillis())
             tagsCacheSyncHelper.syncSubtree(noteId)
+            true
+            }
         }
-        return true
     }
 
     suspend fun setAttributeInheritable(
@@ -142,18 +158,22 @@ class TagRepository @Inject constructor(
         attributeId: String,
         isInheritable: Boolean
     ) {
-        database.withTransaction {
-            attributeDao.setInheritable(attributeId, isInheritable)
-            noteDao.touchUpdatedAt(noteId, System.currentTimeMillis())
-            tagsCacheSyncHelper.syncSubtree(noteId)
+        vaultMutationCoordinator.withVaultWriteLock {
+            database.withTransaction {
+                attributeDao.setInheritable(attributeId, isInheritable)
+                noteDao.touchUpdatedAt(noteId, System.currentTimeMillis())
+                tagsCacheSyncHelper.syncSubtree(noteId)
+            }
         }
     }
 
     suspend fun deleteAttribute(noteId: String, attributeId: String) {
-        database.withTransaction {
-            attributeDao.deleteById(attributeId)
-            noteDao.touchUpdatedAt(noteId, System.currentTimeMillis())
-            tagsCacheSyncHelper.syncSubtree(noteId)
+        vaultMutationCoordinator.withVaultWriteLock {
+            database.withTransaction {
+                attributeDao.deleteById(attributeId)
+                noteDao.touchUpdatedAt(noteId, System.currentTimeMillis())
+                tagsCacheSyncHelper.syncSubtree(noteId)
+            }
         }
     }
 

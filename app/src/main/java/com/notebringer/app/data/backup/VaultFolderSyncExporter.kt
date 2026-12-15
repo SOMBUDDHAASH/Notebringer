@@ -3,6 +3,7 @@ package com.notebringer.app.data.backup
 import android.content.Context
 import android.net.Uri
 import android.provider.DocumentsContract
+import com.notebringer.app.data.audio.AudioNoteRecorder
 import com.notebringer.app.data.local.NotebringerDatabase
 import com.notebringer.app.data.local.storage.VaultStorageManager
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -33,7 +34,9 @@ class VaultFolderSyncExporter @Inject constructor(
     @ApplicationContext private val context: Context,
     private val database: NotebringerDatabase,
     private val vaultStorageManager: VaultStorageManager,
-    private val vaultBackupManager: VaultBackupManager
+    private val vaultBackupManager: VaultBackupManager,
+    private val vaultMutationCoordinator: VaultMutationCoordinator,
+    private val audioNoteRecorder: AudioNoteRecorder
 ) {
 
     fun resolveTreeDisplayLabel(treeUri: Uri): String {
@@ -46,7 +49,13 @@ class VaultFolderSyncExporter @Inject constructor(
         treeUri: Uri,
         onProgress: (VaultBackupProgress) -> Unit = {}
     ): Result<VaultFolderSyncSummary> = withContext(Dispatchers.IO) {
-        runCatching {
+        if (audioNoteRecorder.session.value != null) {
+            return@withContext Result.failure(
+                IllegalStateException("Stop the active audio recording before exporting a snapshot.")
+            )
+        }
+        vaultMutationCoordinator.withExclusiveBackupLock {
+            runCatching {
             val resolver = context.contentResolver
             val treeRootDocId = DocumentsContract.getTreeDocumentId(treeUri)
             val treeRootUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, treeRootDocId)
@@ -164,6 +173,7 @@ class VaultFolderSyncExporter @Inject constructor(
             )
         }.onFailure { t ->
             if (t is CancellationException) throw t
+        }
         }
     }
 

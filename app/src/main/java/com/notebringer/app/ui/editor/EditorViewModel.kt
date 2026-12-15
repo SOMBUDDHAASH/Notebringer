@@ -900,10 +900,12 @@ class EditorViewModel @Inject constructor(
     fun confirmCreateAndOpenMissingWikiLink() {
         val missingTitle = _uiState.value.pendingMissingWikiLinkTitle ?: return
         val parentNote = _uiState.value.note
+        val siblingParentId = _uiState.value.noteBranches.firstOrNull()?.parentNoteId
         viewModelScope.launch {
             val created = noteRepository.createNote(
                 title = missingTitle,
-                folderId = parentNote?.folderId,
+                folderId = null,
+                parentNoteId = siblingParentId,
                 pageMode = parentNote?.pageMode ?: PageMode.PAGED,
                 pageSize = parentNote?.defaultPageSize ?: PageSize.A4,
                 template = parentNote?.defaultTemplate ?: PaperTemplate.BLANK,
@@ -942,7 +944,7 @@ class EditorViewModel @Inject constructor(
         viewModelScope.launch {
             val created = noteRepository.createNote(
                 title = title,
-                folderId = currentNote.folderId,
+                folderId = null,
                 parentNoteId = noteId,
                 pageMode = currentNote.pageMode,
                 pageSize = currentNote.defaultPageSize,
@@ -2084,7 +2086,7 @@ class EditorViewModel @Inject constructor(
             noteLockSessionStore.unlockNote(noteId)
             viewModelScope.launch {
                 editorRepository.setNoteLocked(noteId, true)
-                postStatusMessage("Note locked")
+                postStatusMessage("Note locked in-app (previews & search hidden; local backups stay unencrypted)")
             }
         } else {
             noteLockManager.authenticate(

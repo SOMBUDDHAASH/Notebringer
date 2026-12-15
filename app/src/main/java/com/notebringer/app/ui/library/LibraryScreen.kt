@@ -333,8 +333,11 @@ fun LibraryScreen(
 
     if (showCreateNoteDialog || createSubNoteParent != null) {
         val subNoteParent = createSubNoteParent
-        val currentFolderId = subNoteParent?.folderId
+        val currentFolderId = subNoteParent?.let { parent ->
+            uiState.allActiveBranches.firstOrNull { it.noteId == parent.id }?.parentNoteId
+        }
             ?: (uiState.filter as? LibraryFilter.Folder)?.folderId
+            ?: (uiState.filter as? LibraryFilter.Branch)?.parentNoteId
         CreateNoteDialog(
             initialFolderId = currentFolderId,
             dialogTitle = if (subNoteParent != null) {
@@ -418,15 +421,18 @@ fun LibraryScreen(
     }
 
     movingNote?.let { item ->
-        FolderPickerDialog(
-            title = "Move Note to Folder",
-            folderTree = uiState.folderTree,
-            currentFolderId = item.note.folderId,
-            onDismiss = { movingNote = null },
-            onSelectFolder = { targetFolderId ->
+        BranchTargetPickerDialog(
+            title = "Move \"${item.note.title}\" To...",
+            sourceNoteId = item.note.id,
+            allNotes = uiState.allActiveHierarchyNotes,
+            allBranches = uiState.allActiveBranches,
+            allowRootSelection = true,
+            allowPrefixInput = false,
+            onSelectTarget = { targetParentId, _ ->
                 movingNote = null
-                viewModel.moveNoteToFolder(item.note.id, targetFolderId)
-            }
+                viewModel.moveNoteToFolder(item.note.id, targetParentId)
+            },
+            onDismiss = { movingNote = null }
         )
     }
 

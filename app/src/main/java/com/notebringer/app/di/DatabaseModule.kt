@@ -3,6 +3,7 @@ package com.notebringer.app.di
 import android.content.Context
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import com.notebringer.app.data.backup.VaultSwapRecovery
 import com.notebringer.app.data.local.NotebringerDatabase
 import com.notebringer.app.data.local.NotebringerMigrations
 import com.notebringer.app.data.local.dao.AttributeDao
@@ -28,8 +29,12 @@ object DatabaseModule {
 
     @Provides
     @Singleton
-    fun provideNotebringerDatabase(@ApplicationContext context: Context): NotebringerDatabase =
-        Room.databaseBuilder(
+    fun provideNotebringerDatabase(@ApplicationContext context: Context): NotebringerDatabase {
+        VaultSwapRecovery.recoverIfNeeded(
+            filesDir = context.filesDir,
+            liveDbFile = context.getDatabasePath(NotebringerDatabase.DATABASE_NAME)
+        )
+        return Room.databaseBuilder(
             context,
             NotebringerDatabase::class.java,
             NotebringerDatabase.DATABASE_NAME
@@ -40,6 +45,7 @@ object DatabaseModule {
             )
             .setJournalMode(RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING)
             .build()
+    }
 
     @Provides fun provideFolderDao(db: NotebringerDatabase): FolderDao = db.folderDao()
     @Provides fun provideNoteDao(db: NotebringerDatabase): NoteDao = db.noteDao()

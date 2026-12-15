@@ -67,6 +67,40 @@ class VaultBackupManifestTest {
     }
 
     @Test
+    fun `v2 manifest round trip preserves per-file entries and zip sanitizer validates permitted roots and sqlite magic`() {
+        assertEquals(2, VaultBackupManifest.CURRENT_FORMAT_VERSION)
+
+        val original = VaultBackupManifest(
+            formatVersion = 2,
+            appVersionName = "0.1.0",
+            appVersionCode = 1,
+            schemaVersion = 3,
+            exportedAtEpochMs = 1_765_500_000_000L,
+            noteCount = 2,
+            databaseSha256 = "dbhash123",
+            vaultFiles = listOf(
+                VaultBackupFileEntry(path = "vault/notes/n1/thumb.webp", sizeBytes = 512L, sha256 = "filehash1")
+            )
+        )
+        assertEquals(original, VaultBackupManifest.decodeOrNull(original.encodeJson()))
+
+        assertTrue(ZipPathSanitizer.isPermittedRestorePath("manifest.json", isDirectory = false))
+        assertTrue(ZipPathSanitizer.isPermittedRestorePath("db/notebringer.db", isDirectory = false))
+        assertTrue(ZipPathSanitizer.isPermittedRestorePath("vault/notes/n1/source.pdf", isDirectory = false))
+        assertFalse(ZipPathSanitizer.isPermittedRestorePath("db/other.db", isDirectory = false))
+        assertFalse(ZipPathSanitizer.isPermittedRestorePath("shared_prefs/app.xml", isDirectory = false))
+        assertFalse(ZipPathSanitizer.isSafeRelativeEntryName("vault//bad.ink"))
+
+        val fakeSqlite = tempFolder.newFile("fake.db").apply { writeText("not sqlite at all") }
+        assertFalse(ZipPathSanitizer.hasValidSqliteHeader(fakeSqlite))
+
+        val validSqlite = tempFolder.newFile("real.db").apply {
+            writeBytes("SQLite format 3\u0000".toByteArray(Charsets.US_ASCII) + ByteArray(16))
+        }
+        assertTrue(ZipPathSanitizer.hasValidSqliteHeader(validSqlite))
+    }
+
+    @Test
     fun `zip path sanitizer accepts valid relative vault paths and rejects traversal`() {
         assertTrue(ZipPathSanitizer.isSafeRelativeEntryName("manifest.json"))
         assertTrue(ZipPathSanitizer.isSafeRelativeEntryName("db/notebringer.db"))

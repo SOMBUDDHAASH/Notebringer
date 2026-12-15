@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
 import androidx.room.withTransaction
+import com.notebringer.app.data.backup.VaultMutationCoordinator
 import com.notebringer.app.data.ink.ThumbnailGenerator
 import com.notebringer.app.data.local.NotebringerDatabase
 import com.notebringer.app.data.local.dao.BranchDao
@@ -22,6 +23,7 @@ import com.notebringer.app.data.local.entity.PaperTheme
 import com.notebringer.app.data.local.entity.StrokeLayerEntity
 import com.notebringer.app.data.local.entity.newVaultId
 import com.notebringer.app.data.local.storage.VaultStorageManager
+import com.notebringer.app.data.repository.TagsCacheSyncHelper
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -58,19 +60,22 @@ class PdfImportManager @Inject constructor(
     private val branchDao: BranchDao,
     private val vaultStorageManager: VaultStorageManager,
     private val pdfBackgroundRenderer: PdfBackgroundRenderer,
-    private val thumbnailGenerator: ThumbnailGenerator
+    private val thumbnailGenerator: ThumbnailGenerator,
+    private val tagsCacheSyncHelper: TagsCacheSyncHelper,
+    private val vaultMutationCoordinator: VaultMutationCoordinator
 ) {
     suspend fun importPdf(
         uri: Uri,
         folderId: String?,
         onProgress: (PdfImportProgress) -> Unit
     ): PdfImportResult = withContext(Dispatchers.IO) {
-        val noteId = newVaultId()
-        val sourcePdfRelPath = vaultStorageManager.defaultSourcePdfRelativePath(noteId)
-        val thumbRelPath = vaultStorageManager.defaultThumbnailRelativePath(noteId)
+        vaultMutationCoordinator.withVaultWriteLock {
+            val noteId = newVaultId()
+            val sourcePdfRelPath = vaultStorageManager.defaultSourcePdfRelativePath(noteId)
+            val thumbRelPath = vaultStorageManager.defaultThumbnailRelativePath(noteId)
 
-        try {
-            vaultStorageManager.ensureNoteDirectory(noteId)
+            try {
+                vaultStorageManager.ensureNoteDirectory(noteId)
             val destPdfFile = vaultStorageManager.resolveVaultFile(sourcePdfRelPath)
             copyUriAtomically(uri, destPdfFile)
 
@@ -125,7 +130,9 @@ class PdfImportManager @Inject constructor(
             val resolvedTitle = resolveDisplayTitle(uri)
             val note = NoteEntity(
                 id = noteId,
-                folderId = folderId,
+                folderId = null,
+                parentNoteId = null,
+                isFolder = false,
                 title = resolvedTitle,
                 pageMode = PageMode.PAGED,
                 defaultPageSize = PageSize.CUSTOM,
@@ -160,43 +167,49 @@ class PdfImportManager @Inject constructor(
             }
 
             database.withTransaction {
+                val validParentId = folderId?.takeIf { pid ->
+                    val p = noteDao.getById(pid)
+                    p != null && !p.isTrashed
+                }
                 noteDao.upsert(note)
                 pages.forEach { pageDao.upsert(it) }
                 layers.forEach { strokeLayerDao.upsert(it) }
-                val branchPos = if (folderId == null) {
+                val branchPos = if (validParentId == null) {
                     branchDao.nextRootPosition()
                 } else {
-                    branchDao.nextChildPosition(folderId)
+                    branchDao.nextChildPosition(validParentId)
                 }
                 branchDao.upsert(
                     BranchEntity(
                         branchId = newVaultId(),
                         noteId = noteId,
-                        parentNoteId = folderId,
+                        parentNoteId = validParentId,
                         notePosition = branchPos,
                         createdAt = now,
                         updatedAt = now
                     )
                 )
+                tagsCacheSyncHelper.syncSubtree(noteId)
             }
 
             PdfImportResult.Success(note)
-        } catch (cancel: CancellationException) {
-            pdfBackgroundRenderer.releaseNoteDocuments(noteId)
-            vaultStorageManager.deleteNoteDirectory(noteId)
-            throw cancel
-        } catch (_: SecurityException) {
-            pdfBackgroundRenderer.releaseNoteDocuments(noteId)
-            vaultStorageManager.deleteNoteDirectory(noteId)
-            PdfImportResult.Error("Cannot import password-protected PDF.")
-        } catch (io: IOException) {
-            pdfBackgroundRenderer.releaseNoteDocuments(noteId)
-            vaultStorageManager.deleteNoteDirectory(noteId)
-            PdfImportResult.Error(io.message ?: "Unable to read the selected PDF file.")
-        } catch (ex: Exception) {
-            pdfBackgroundRenderer.releaseNoteDocuments(noteId)
-            vaultStorageManager.deleteNoteDirectory(noteId)
-            PdfImportResult.Error(ex.message ?: "PDF import failed.")
+            } catch (cancel: CancellationException) {
+                pdfBackgroundRenderer.releaseNoteDocuments(noteId)
+                vaultStorageManager.deleteNoteDirectory(noteId)
+                throw cancel
+            } catch (_: SecurityException) {
+                pdfBackgroundRenderer.releaseNoteDocuments(noteId)
+                vaultStorageManager.deleteNoteDirectory(noteId)
+                PdfImportResult.Error("Cannot import password-protected PDF.")
+            } catch (io: IOException) {
+                pdfBackgroundRenderer.releaseNoteDocuments(noteId)
+                vaultStorageManager.deleteNoteDirectory(noteId)
+                PdfImportResult.Error(io.message ?: "Unable to read the selected PDF file.")
+            } catch (ex: Exception) {
+                pdfBackgroundRenderer.releaseNoteDocuments(noteId)
+                vaultStorageManager.deleteNoteDirectory(noteId)
+                PdfImportResult.Error(ex.message ?: "PDF import failed.")
+            }
         }
     }
 

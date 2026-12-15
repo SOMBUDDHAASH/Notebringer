@@ -380,7 +380,10 @@ class LibraryViewModel @Inject constructor(
 
     fun moveNoteToFolder(noteId: String, folderId: String?) {
         viewModelScope.launch {
-            noteRepository.moveNoteToFolder(noteId, folderId)
+            val moved = noteRepository.moveNoteToFolder(noteId, folderId)
+            if (!moved) {
+                statusMessageFlow.value = "Cannot move into itself, a descendant, or a duplicate parent"
+            }
         }
     }
 
@@ -410,7 +413,8 @@ class LibraryViewModel @Inject constructor(
             }
             viewModelScope.launch {
                 noteRepository.setLocked(noteId, true)
-                statusMessageFlow.value = "Note locked"
+                statusMessageFlow.value =
+                    "Note locked in-app (previews & search hidden; local backups stay unencrypted)"
             }
         } else {
             noteLockManager.authenticate(

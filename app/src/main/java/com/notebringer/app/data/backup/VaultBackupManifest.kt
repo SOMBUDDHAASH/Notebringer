@@ -8,6 +8,13 @@ import java.io.FileInputStream
 import java.security.MessageDigest
 
 @Serializable
+data class VaultBackupFileEntry(
+    val path: String,
+    val sizeBytes: Long,
+    val sha256: String
+)
+
+@Serializable
 data class VaultBackupManifest(
     val formatVersion: Int = CURRENT_FORMAT_VERSION,
     val appVersionName: String,
@@ -15,12 +22,13 @@ data class VaultBackupManifest(
     val schemaVersion: Int = CURRENT_SCHEMA_VERSION,
     val exportedAtEpochMs: Long,
     val noteCount: Int,
-    val databaseSha256: String
+    val databaseSha256: String,
+    val vaultFiles: List<VaultBackupFileEntry> = emptyList()
 ) {
     fun encodeJson(): String = json.encodeToString(this)
 
     companion object {
-        const val CURRENT_FORMAT_VERSION = 1
+        const val CURRENT_FORMAT_VERSION = 2
         const val CURRENT_SCHEMA_VERSION = 3
 
         private val json = Json {
@@ -57,7 +65,7 @@ object Sha256Helper {
         return toHex(digest.digest(bytes))
     }
 
-    private fun toHex(hash: ByteArray): String = buildString(hash.size * 2) {
+    fun toHex(hash: ByteArray): String = buildString(hash.size * 2) {
         for (b in hash) {
             append(((b.toInt() ushr 4) and 0xF).toString(16))
             append((b.toInt() and 0xF).toString(16))
@@ -66,32 +74,62 @@ object Sha256Helper {
 }
 
 /**
- * Pure-Kotlin Zip-Slip path traversal validator rejecting any `..` segments, absolute UNIX or
- * Windows paths, drive letters (`C:`), or canonical paths escaping [stagingRoot].
+ * Pure-Kotlin Zip-Slip path traversal & archive boundary validator rejecting `..` segments,
+ * `.` segments, empty segments (`a//b`), absolute UNIX/Windows paths, drive letters (`C:`),
+ * unexpected top-level archive roots, and non-SQLite database files.
  */
 object ZipPathSanitizer {
 
-    fun isSafeRelativeEntryName(rawEntryName: String): Boolean {
-        if (rawEntryName.isBlank()) return false
-        val normalized = rawEntryName.replace('\\', '/')
-        if (normalized.startsWith("/")) return false
-        if (normalized.length >= 2 && normalized[1] == ':') return false
-        if (normalized.contains('\u0000')) return false
+    private val SQLITE_MAGIC_HEADER = "SQLite format 3\u0000".toByteArray(Charsets.US_ASCII)
 
-        val segments = normalized.split('/')
-        return segments.none { seg -> seg == ".." || seg == "." }
+    fun normalizeRelativeEntryPath(rawEntryName: String, isDirectory: Boolean = false): String? {
+        if (rawEntryName.isBlank()) return null
+        if (rawEntryName.contains('\u0000')) return null
+        val slashNormalized = rawEntryName.replace('\\', '/')
+        if (slashNormalized.startsWith("/")) return null
+        if (slashNormalized.length >= 2 && slashNormalized[1] == ':') return null
+
+        val trimmed = if (isDirectory) slashNormalized.trimEnd('/') else slashNormalized
+        if (trimmed.isEmpty()) return null
+        val segments = trimmed.split('/')
+        if (segments.any { seg -> seg.isEmpty() || seg == "." || seg == ".." }) {
+            return null
+        }
+        return trimmed
+    }
+
+    fun isSafeRelativeEntryName(rawEntryName: String): Boolean =
+        normalizeRelativeEntryPath(rawEntryName, isDirectory = false) != null
+
+    fun isPermittedRestorePath(normalizedPath: String, isDirectory: Boolean): Boolean {
+        if (isDirectory) {
+            return normalizedPath == "db" ||
+                normalizedPath == "vault" ||
+                normalizedPath.startsWith("vault/")
+        }
+        return normalizedPath == "manifest.json" ||
+            normalizedPath == "db/notebringer.db" ||
+            normalizedPath.startsWith("vault/")
     }
 
     fun resolveEntrySafely(stagingRoot: File, rawEntryName: String): File {
-        if (!isSafeRelativeEntryName(rawEntryName)) {
-            throw SecurityException("Unsafe ZIP entry rejected: $rawEntryName")
-        }
-        val normalized = rawEntryName.replace('\\', '/')
+        val isDirectoryHint = rawEntryName.endsWith("/") || rawEntryName.endsWith("\\")
+        val normalized = normalizeRelativeEntryPath(rawEntryName, isDirectory = isDirectoryHint)
+            ?: throw SecurityException("Unsafe ZIP entry rejected: $rawEntryName")
         val rootCanonical = stagingRoot.canonicalFile
         val resolved = File(rootCanonical, normalized).canonicalFile
         if (!resolved.path.startsWith(rootCanonical.path + File.separator)) {
             throw SecurityException("Zip-Slip path traversal rejected: $rawEntryName")
         }
         return resolved
+    }
+
+    fun hasValidSqliteHeader(file: File): Boolean {
+        if (!file.isFile || file.length() < SQLITE_MAGIC_HEADER.size) return false
+        val header = ByteArray(SQLITE_MAGIC_HEADER.size)
+        val readCount = runCatching {
+            FileInputStream(file).use { fis -> fis.read(header) }
+        }.getOrDefault(-1)
+        return readCount == SQLITE_MAGIC_HEADER.size && header.contentEquals(SQLITE_MAGIC_HEADER)
     }
 }

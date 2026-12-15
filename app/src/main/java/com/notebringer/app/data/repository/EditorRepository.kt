@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.util.LruCache
 import androidx.room.withTransaction
 import com.notebringer.app.core.MemoryProfile
+import com.notebringer.app.data.backup.VaultMutationCoordinator
 import com.notebringer.app.data.ink.InkFileCodec
 import com.notebringer.app.data.ink.PersistedStroke
 import com.notebringer.app.data.ink.ThumbnailGenerator
@@ -79,7 +80,8 @@ class EditorRepository @Inject constructor(
     private val inkFileCodec: InkFileCodec,
     private val thumbnailGenerator: ThumbnailGenerator,
     private val pdfBackgroundRenderer: PdfBackgroundRenderer,
-    private val memoryProfile: MemoryProfile
+    private val memoryProfile: MemoryProfile,
+    private val vaultMutationCoordinator: VaultMutationCoordinator
 ) {
     /** Bounded per-page decoded stroke cache sized adaptively (`4` pages LOW tier, `8` STANDARD). */
     private val strokeCache = object : LruCache<String, List<PersistedStroke>>(
@@ -94,33 +96,35 @@ class EditorRepository @Inject constructor(
      * migration record started without pages.
      */
     suspend fun ensureInitialPageIfEmpty(noteId: String) {
-        val existingCount = pageDao.getPageCount(noteId)
-        if (existingCount > 0) return
-        val note = noteDao.getById(noteId) ?: return
-        val now = System.currentTimeMillis()
-        val pageId = newVaultId()
-        val layerId = newVaultId()
-        val firstPage = PageEntity(
-            id = pageId,
-            noteId = noteId,
-            pageIndex = 0,
-            widthPt = note.defaultPageSize.widthPt,
-            heightPt = note.defaultPageSize.heightPt,
-            updatedAt = now
-        )
-        val firstLayer = StrokeLayerEntity(
-            id = layerId,
-            pageId = pageId,
-            noteId = noteId,
-            layerOrder = 0,
-            fileRelativePath = vaultStorageManager.defaultStrokeLayerRelativePath(noteId, layerId),
-            updatedAt = now
-        )
-        vaultStorageManager.ensureNoteDirectory(noteId)
-        database.withTransaction {
-            if (pageDao.getPageCount(noteId) == 0) {
-                pageDao.upsert(firstPage)
-                strokeLayerDao.upsert(firstLayer)
+        vaultMutationCoordinator.withVaultWriteLock {
+            val existingCount = pageDao.getPageCount(noteId)
+            if (existingCount > 0) return@withVaultWriteLock
+            val note = noteDao.getById(noteId) ?: return@withVaultWriteLock
+            val now = System.currentTimeMillis()
+            val pageId = newVaultId()
+            val layerId = newVaultId()
+            val firstPage = PageEntity(
+                id = pageId,
+                noteId = noteId,
+                pageIndex = 0,
+                widthPt = note.defaultPageSize.widthPt,
+                heightPt = note.defaultPageSize.heightPt,
+                updatedAt = now
+            )
+            val firstLayer = StrokeLayerEntity(
+                id = layerId,
+                pageId = pageId,
+                noteId = noteId,
+                layerOrder = 0,
+                fileRelativePath = vaultStorageManager.defaultStrokeLayerRelativePath(noteId, layerId),
+                updatedAt = now
+            )
+            vaultStorageManager.ensureNoteDirectory(noteId)
+            database.withTransaction {
+                if (pageDao.getPageCount(noteId) == 0) {
+                    pageDao.upsert(firstPage)
+                    strokeLayerDao.upsert(firstLayer)
+                }
             }
         }
     }
@@ -158,48 +162,58 @@ class EditorRepository @Inject constructor(
         strokes: List<PersistedStroke>
     ) {
         strokeCache.put(pageId, strokes)
-        vaultStorageManager.ensureNoteDirectory(noteId)
+        vaultMutationCoordinator.withVaultWriteLock {
+            vaultStorageManager.ensureNoteDirectory(noteId)
 
-        val existingLayer = strokeLayerDao.getLayersForPage(pageId).firstOrNull()
-        val layer = existingLayer ?: run {
-            val newLayerId = newVaultId()
-            StrokeLayerEntity(
-                id = newLayerId,
-                pageId = pageId,
-                noteId = noteId,
-                layerOrder = 0,
-                fileRelativePath = vaultStorageManager.defaultStrokeLayerRelativePath(noteId, newLayerId)
-            ).also { created ->
-                strokeLayerDao.upsert(created)
+            val existingLayer = strokeLayerDao.getLayersForPage(pageId).firstOrNull()
+            val layer = existingLayer ?: run {
+                val newLayerId = newVaultId()
+                StrokeLayerEntity(
+                    id = newLayerId,
+                    pageId = pageId,
+                    noteId = noteId,
+                    layerOrder = 0,
+                    fileRelativePath = vaultStorageManager.defaultStrokeLayerRelativePath(noteId, newLayerId)
+                ).also { created ->
+                    strokeLayerDao.upsert(created)
+                }
+            }
+
+            val targetFile = vaultStorageManager.resolveVaultFile(layer.fileRelativePath)
+            val byteSize = withContext(Dispatchers.IO) {
+                inkFileCodec.writeAtomically(targetFile, strokes)
+            }
+            val now = System.currentTimeMillis()
+            database.withTransaction {
+                strokeLayerDao.updateStats(
+                    layerId = layer.id,
+                    strokeCount = strokes.size,
+                    byteSize = byteSize,
+                    now = now
+                )
+                noteDao.touchUpdatedAt(noteId, now)
             }
         }
-
-        val targetFile = vaultStorageManager.resolveVaultFile(layer.fileRelativePath)
-        val byteSize = withContext(Dispatchers.IO) {
-            inkFileCodec.writeAtomically(targetFile, strokes)
-        }
-        val now = System.currentTimeMillis()
-        strokeLayerDao.updateStats(
-            layerId = layer.id,
-            strokeCount = strokes.size,
-            byteSize = byteSize,
-            now = now
-        )
-        noteDao.touchUpdatedAt(noteId, now)
     }
 
     suspend fun renameNote(noteId: String, title: String) {
         val trimmed = title.trim()
         if (trimmed.isEmpty()) return
-        noteDao.rename(noteId, trimmed, System.currentTimeMillis())
+        vaultMutationCoordinator.withVaultWriteLock {
+            noteDao.rename(noteId, trimmed, System.currentTimeMillis())
+        }
     }
 
     suspend fun setPageMode(noteId: String, pageMode: PageMode) {
-        noteDao.updatePageMode(noteId, pageMode, System.currentTimeMillis())
+        vaultMutationCoordinator.withVaultWriteLock {
+            noteDao.updatePageMode(noteId, pageMode, System.currentTimeMillis())
+        }
     }
 
     suspend fun setNoteLocked(noteId: String, isLocked: Boolean) {
-        noteDao.setLocked(noteId, isLocked, System.currentTimeMillis())
+        vaultMutationCoordinator.withVaultWriteLock {
+            noteDao.setLocked(noteId, isLocked, System.currentTimeMillis())
+        }
     }
 
     suspend fun updateNoteDefaults(
@@ -208,7 +222,9 @@ class EditorRepository @Inject constructor(
         template: PaperTemplate,
         paperTheme: PaperTheme
     ) {
-        noteDao.updateDefaults(noteId, pageSize, template, paperTheme, System.currentTimeMillis())
+        vaultMutationCoordinator.withVaultWriteLock {
+            noteDao.updateDefaults(noteId, pageSize, template, paperTheme, System.currentTimeMillis())
+        }
     }
 
     suspend fun updatePageOverrides(
@@ -216,12 +232,14 @@ class EditorRepository @Inject constructor(
         templateOverride: PaperTemplate?,
         paperThemeOverride: PaperTheme?
     ) {
-        pageDao.updateTemplateAndThemeOverride(
-            pageId = pageId,
-            templateOverride = templateOverride,
-            paperThemeOverride = paperThemeOverride,
-            now = System.currentTimeMillis()
-        )
+        vaultMutationCoordinator.withVaultWriteLock {
+            pageDao.updateTemplateAndThemeOverride(
+                pageId = pageId,
+                templateOverride = templateOverride,
+                paperThemeOverride = paperThemeOverride,
+                now = System.currentTimeMillis()
+            )
+        }
     }
 
     suspend fun insertBlankPageAt(
@@ -231,8 +249,8 @@ class EditorRepository @Inject constructor(
         paperThemeOverride: PaperTheme? = null,
         widthPt: Float? = null,
         heightPt: Float? = null
-    ): PageEntity? {
-        val note = noteDao.getById(noteId) ?: return null
+    ): PageEntity? = vaultMutationCoordinator.withVaultWriteLock {
+        val note = noteDao.getById(noteId) ?: return@withVaultWriteLock null
         val existingPages = if (widthPt == null || heightPt == null) {
             pageDao.getPagesForNote(noteId)
         } else {
@@ -283,114 +301,118 @@ class EditorRepository @Inject constructor(
             noteDao.touchUpdatedAt(noteId, now)
         }
         strokeCache.put(pageId, emptyList())
-        return page
+        page
     }
 
-    suspend fun duplicatePage(noteId: String, sourcePageId: String): PageEntity? {
-        val sourcePage = pageDao.getById(sourcePageId) ?: return null
-        val sourceLayers = strokeLayerDao.getLayersForPage(sourcePageId)
-        val sourceBlocks = contentBlockDao.observeBlocksForPage(sourcePageId).first()
-        val now = System.currentTimeMillis()
-        val newPageId = newVaultId()
-        val targetIndex = sourcePage.pageIndex + 1
+    suspend fun duplicatePage(noteId: String, sourcePageId: String): PageEntity? =
+        vaultMutationCoordinator.withVaultWriteLock {
+            val sourcePage = pageDao.getById(sourcePageId) ?: return@withVaultWriteLock null
+            val sourceLayers = strokeLayerDao.getLayersForPage(sourcePageId)
+            val sourceBlocks = contentBlockDao.observeBlocksForPage(sourcePageId).first()
+            val now = System.currentTimeMillis()
+            val newPageId = newVaultId()
+            val targetIndex = sourcePage.pageIndex + 1
 
-        val clonedPage = sourcePage.copy(
-            id = newPageId,
-            pageIndex = targetIndex,
-            updatedAt = now
-        )
-
-        vaultStorageManager.ensureNoteDirectory(noteId)
-        val clonedLayers = mutableListOf<StrokeLayerEntity>()
-        withContext(Dispatchers.IO) {
-            if (sourceLayers.isEmpty()) {
-                val layerId = newVaultId()
-                clonedLayers += StrokeLayerEntity(
-                    id = layerId,
-                    pageId = newPageId,
-                    noteId = noteId,
-                    layerOrder = 0,
-                    fileRelativePath = vaultStorageManager.defaultStrokeLayerRelativePath(noteId, layerId),
-                    updatedAt = now
-                )
-            } else {
-                sourceLayers.forEach { srcLayer ->
-                    val newLayerId = newVaultId()
-                    val newPath = vaultStorageManager.defaultStrokeLayerRelativePath(noteId, newLayerId)
-                    val srcFile = vaultStorageManager.resolveVaultFile(srcLayer.fileRelativePath)
-                    val dstFile = vaultStorageManager.resolveVaultFile(newPath)
-                    if (srcFile.exists()) {
-                        srcFile.copyTo(dstFile, overwrite = true)
-                    }
-                    clonedLayers += srcLayer.copy(
-                        id = newLayerId,
-                        pageId = newPageId,
-                        fileRelativePath = newPath,
-                        updatedAt = now
-                    )
-                }
-            }
-        }
-
-        val clonedBlocks = sourceBlocks.map { srcBlock ->
-            srcBlock.copy(
-                id = newVaultId(),
-                pageId = newPageId,
-                createdAt = now,
+            val clonedPage = sourcePage.copy(
+                id = newPageId,
+                pageIndex = targetIndex,
                 updatedAt = now
             )
-        }
 
-        database.withTransaction {
-            pageDao.insertPageAt(clonedPage, targetIndex, now)
-            clonedLayers.forEach { strokeLayerDao.upsert(it) }
-            clonedBlocks.forEach { contentBlockDao.upsert(it) }
-            if (clonedBlocks.isNotEmpty()) {
-                syncPlainTextCacheInternal(noteId, now)
-            } else {
-                noteDao.touchUpdatedAt(noteId, now)
+            vaultStorageManager.ensureNoteDirectory(noteId)
+            val clonedLayers = mutableListOf<StrokeLayerEntity>()
+            withContext(Dispatchers.IO) {
+                if (sourceLayers.isEmpty()) {
+                    val layerId = newVaultId()
+                    clonedLayers += StrokeLayerEntity(
+                        id = layerId,
+                        pageId = newPageId,
+                        noteId = noteId,
+                        layerOrder = 0,
+                        fileRelativePath = vaultStorageManager.defaultStrokeLayerRelativePath(noteId, layerId),
+                        updatedAt = now
+                    )
+                } else {
+                    sourceLayers.forEach { srcLayer ->
+                        val newLayerId = newVaultId()
+                        val newPath = vaultStorageManager.defaultStrokeLayerRelativePath(noteId, newLayerId)
+                        val srcFile = vaultStorageManager.resolveVaultFile(srcLayer.fileRelativePath)
+                        val dstFile = vaultStorageManager.resolveVaultFile(newPath)
+                        if (srcFile.exists()) {
+                            srcFile.copyTo(dstFile, overwrite = true)
+                        }
+                        clonedLayers += srcLayer.copy(
+                            id = newLayerId,
+                            pageId = newPageId,
+                            fileRelativePath = newPath,
+                            updatedAt = now
+                        )
+                    }
+                }
             }
+
+            val clonedBlocks = sourceBlocks.map { srcBlock ->
+                srcBlock.copy(
+                    id = newVaultId(),
+                    pageId = newPageId,
+                    createdAt = now,
+                    updatedAt = now
+                )
+            }
+
+            database.withTransaction {
+                pageDao.insertPageAt(clonedPage, targetIndex, now)
+                clonedLayers.forEach { strokeLayerDao.upsert(it) }
+                clonedBlocks.forEach { contentBlockDao.upsert(it) }
+                if (clonedBlocks.isNotEmpty()) {
+                    syncPlainTextCacheInternal(noteId, now)
+                } else {
+                    noteDao.touchUpdatedAt(noteId, now)
+                }
+            }
+            strokeCache.get(sourcePageId)?.let { cached ->
+                strokeCache.put(newPageId, cached)
+            }
+            clonedPage
         }
-        strokeCache.get(sourcePageId)?.let { cached ->
-            strokeCache.put(newPageId, cached)
-        }
-        return clonedPage
-    }
 
     suspend fun reorderPages(noteId: String, orderedPageIds: List<String>) {
-        val now = System.currentTimeMillis()
-        database.withTransaction {
-            pageDao.reorderPages(noteId, orderedPageIds, now)
-            noteDao.touchUpdatedAt(noteId, now)
+        vaultMutationCoordinator.withVaultWriteLock {
+            val now = System.currentTimeMillis()
+            database.withTransaction {
+                pageDao.reorderPages(noteId, orderedPageIds, now)
+                noteDao.touchUpdatedAt(noteId, now)
+            }
         }
     }
 
     /**
      * Deletes a page and its orphaned `.ink` files unless it is the last remaining page in the note.
      */
-    suspend fun deletePage(noteId: String, pageId: String): Boolean {
-        val pageCount = pageDao.getPageCount(noteId)
-        if (pageCount <= 1) return false
+    suspend fun deletePage(noteId: String, pageId: String): Boolean =
+        vaultMutationCoordinator.withVaultWriteLock {
+            val deletedPaths = database.withTransaction {
+                val pageCount = pageDao.getPageCount(noteId)
+                if (pageCount <= 1) return@withTransaction null
+                val relativePaths = strokeLayerDao.getFilePathsForPage(pageId)
+                val now = System.currentTimeMillis()
+                pageDao.deletePageAndCompact(pageId)
+                syncPlainTextCacheInternal(noteId, now)
+                syncOutgoingWikiLinksInternal(noteId, now)
+                relativePaths
+            } ?: return@withVaultWriteLock false
 
-        val relativePaths = strokeLayerDao.getFilePathsForPage(pageId)
-        val now = System.currentTimeMillis()
-        database.withTransaction {
-            pageDao.deletePageAndCompact(pageId)
-            syncPlainTextCacheInternal(noteId, now)
-            syncOutgoingWikiLinksInternal(noteId, now)
-        }
-        strokeCache.remove(pageId)
-
-        withContext(Dispatchers.IO) {
-            relativePaths.forEach { rel ->
-                runCatching {
-                    val f = vaultStorageManager.resolveVaultFile(rel)
-                    if (f.exists()) f.delete()
+            strokeCache.remove(pageId)
+            withContext(Dispatchers.IO) {
+                deletedPaths.forEach { rel ->
+                    runCatching {
+                        val f = vaultStorageManager.resolveVaultFile(rel)
+                        if (f.exists()) f.delete()
+                    }
                 }
             }
+            true
         }
-        return true
-    }
 
     suspend fun persistBlockMutations(
         noteId: String,
@@ -398,12 +420,14 @@ class EditorRepository @Inject constructor(
         deletes: List<String>
     ) {
         if (upserts.isEmpty() && deletes.isEmpty()) return
-        val now = System.currentTimeMillis()
-        database.withTransaction {
-            upserts.forEach { contentBlockDao.upsert(it) }
-            deletes.forEach { contentBlockDao.deleteById(it) }
-            syncPlainTextCacheInternal(noteId, now)
-            syncOutgoingWikiLinksInternal(noteId, now)
+        vaultMutationCoordinator.withVaultWriteLock {
+            val now = System.currentTimeMillis()
+            database.withTransaction {
+                upserts.forEach { contentBlockDao.upsert(it) }
+                deletes.forEach { contentBlockDao.deleteById(it) }
+                syncPlainTextCacheInternal(noteId, now)
+                syncOutgoingWikiLinksInternal(noteId, now)
+            }
         }
     }
 
@@ -475,10 +499,22 @@ class EditorRepository @Inject constructor(
     }
 
     suspend fun maybeCaptureTextRevision(noteId: String, force: Boolean = false) {
+        vaultMutationCoordinator.withVaultWriteLock {
+            val now = System.currentTimeMillis()
+            database.withTransaction {
+                captureTextRevisionInTransactionIfNeeded(noteId = noteId, now = now, force = force)
+            }
+        }
+    }
+
+    private suspend fun captureTextRevisionInTransactionIfNeeded(
+        noteId: String,
+        now: Long,
+        force: Boolean
+    ) {
         val note = noteDao.getById(noteId) ?: return
         val blocks = contentBlockDao.getAllBlocksForNote(noteId)
         val snapshotJson = RevisionSnapshotCodec.encodeTextBlocks(blocks)
-        val now = System.currentTimeMillis()
         val latest = noteRevisionDao.getLatestRevision(noteId)
         val shouldCapture = if (force) {
             latest == null ||
@@ -505,64 +541,63 @@ class EditorRepository @Inject constructor(
         )
         val revisionLimit = AttributeInheritanceResolver.resolveVersioningLimit(resolvedAttrs)
 
-        database.withTransaction {
-            noteRevisionDao.insert(
-                NoteRevisionEntity(
-                    id = newVaultId(),
-                    noteId = noteId,
-                    title = note.title,
-                    blocksSnapshotJson = snapshotJson,
-                    createdAt = now
-                )
-            )
-            noteRevisionDao.pruneOldRevisions(noteId, revisionLimit)
-        }
-    }
-
-    suspend fun restoreTextRevision(noteId: String, revisionId: String): List<ContentBlockEntity>? {
-        val revision = noteRevisionDao.getById(revisionId) ?: return null
-        if (revision.noteId != noteId) return null
-        val pages = pageDao.getPagesForNote(noteId)
-        val fallbackPageId = pages.firstOrNull()?.id ?: return null
-        val validPageIds = pages.mapTo(HashSet()) { it.id }
-
-        // Save current state first if it differs so accidental restores can always be reversed
-        maybeCaptureTextRevision(noteId = noteId, force = true)
-
-        val now = System.currentTimeMillis()
-        val decodedSnapshots = RevisionSnapshotCodec.decodeTextBlocks(revision.blocksSnapshotJson)
-        val restoredBlocks = decodedSnapshots.map { snap ->
-            ContentBlockEntity(
-                id = snap.id,
-                pageId = if (snap.pageId in validPageIds) snap.pageId else fallbackPageId,
+        noteRevisionDao.insert(
+            NoteRevisionEntity(
+                id = newVaultId(),
                 noteId = noteId,
-                type = snap.type,
-                placement = snap.placement,
-                xPt = snap.xPt,
-                yPt = snap.yPt,
-                widthPt = snap.widthPt,
-                heightPt = snap.heightPt,
-                rotationDeg = snap.rotationDeg,
-                zIndex = snap.zIndex,
-                rawContent = snap.rawContent,
-                isEditingRaw = false,
-                sourceApp = snap.sourceApp,
-                createdAt = now,
-                updatedAt = now
+                title = note.title,
+                blocksSnapshotJson = snapshotJson,
+                createdAt = now
             )
-        }
-
-        database.withTransaction {
-            if (revision.title.isNotBlank()) {
-                noteDao.rename(noteId, revision.title.trim(), now)
-            }
-            contentBlockDao.deleteTextAndMarkdownBlocksForNote(noteId)
-            restoredBlocks.forEach { contentBlockDao.upsert(it) }
-            syncPlainTextCacheInternal(noteId, now)
-            syncOutgoingWikiLinksInternal(noteId, now)
-        }
-        return contentBlockDao.getAllBlocksForNote(noteId)
+        )
+        noteRevisionDao.pruneOldRevisions(noteId, revisionLimit)
     }
+
+    suspend fun restoreTextRevision(noteId: String, revisionId: String): List<ContentBlockEntity>? =
+        vaultMutationCoordinator.withVaultWriteLock {
+            database.withTransaction {
+                val revision = noteRevisionDao.getById(revisionId) ?: return@withTransaction null
+                if (revision.noteId != noteId) return@withTransaction null
+                val pages = pageDao.getPagesForNote(noteId)
+                val fallbackPageId = pages.firstOrNull()?.id ?: return@withTransaction null
+                val validPageIds = pages.mapTo(HashSet()) { it.id }
+                val now = System.currentTimeMillis()
+
+                // Capture current state inside the same transaction so restore never interleaves with autosave
+                captureTextRevisionInTransactionIfNeeded(noteId = noteId, now = now, force = true)
+
+                val decodedSnapshots = RevisionSnapshotCodec.decodeTextBlocks(revision.blocksSnapshotJson)
+                val restoredBlocks = decodedSnapshots.map { snap ->
+                    ContentBlockEntity(
+                        id = snap.id,
+                        pageId = if (snap.pageId in validPageIds) snap.pageId else fallbackPageId,
+                        noteId = noteId,
+                        type = snap.type,
+                        placement = snap.placement,
+                        xPt = snap.xPt,
+                        yPt = snap.yPt,
+                        widthPt = snap.widthPt,
+                        heightPt = snap.heightPt,
+                        rotationDeg = snap.rotationDeg,
+                        zIndex = snap.zIndex,
+                        rawContent = snap.rawContent,
+                        isEditingRaw = false,
+                        sourceApp = snap.sourceApp,
+                        createdAt = now,
+                        updatedAt = now
+                    )
+                }
+
+                if (revision.title.isNotBlank()) {
+                    noteDao.rename(noteId, revision.title.trim(), now)
+                }
+                contentBlockDao.deleteTextAndMarkdownBlocksForNote(noteId)
+                restoredBlocks.forEach { contentBlockDao.upsert(it) }
+                syncPlainTextCacheInternal(noteId, now)
+                syncOutgoingWikiLinksInternal(noteId, now)
+                contentBlockDao.getAllBlocksForNote(noteId)
+            }
+        }
 
     private suspend fun syncPlainTextCacheInternal(noteId: String, now: Long) {
         val rawSegments = contentBlockDao.getAllRawTextForNote(noteId)
@@ -647,29 +682,31 @@ class EditorRepository @Inject constructor(
         systemInDarkTheme: Boolean,
         amoledDarkPaper: Boolean
     ) {
-        val pdfRelPath = noteDao.getById(noteId)?.sourcePdfRelativePath
-        val pdfBgBitmap = if (firstPage.backgroundPdfPageIndex != null && !pdfRelPath.isNullOrBlank()) {
-            pdfBackgroundRenderer.renderDisplayPage(
-                relativePath = pdfRelPath,
-                pageIndex = firstPage.backgroundPdfPageIndex,
-                requestedLongestEdgePx = 720
+        vaultMutationCoordinator.withVaultWriteLock {
+            val pdfRelPath = noteDao.getById(noteId)?.sourcePdfRelativePath
+            val pdfBgBitmap = if (firstPage.backgroundPdfPageIndex != null && !pdfRelPath.isNullOrBlank()) {
+                pdfBackgroundRenderer.renderDisplayPage(
+                    relativePath = pdfRelPath,
+                    pageIndex = firstPage.backgroundPdfPageIndex,
+                    requestedLongestEdgePx = 720
+                )
+            } else {
+                null
+            }
+            val relPath = vaultStorageManager.defaultThumbnailRelativePath(noteId)
+            val file = vaultStorageManager.resolveVaultFile(relPath)
+            thumbnailGenerator.writeThumbnailWebpAtomically(
+                targetFile = file,
+                page = firstPage,
+                strokes = firstPageStrokes,
+                template = template,
+                paperTheme = paperTheme,
+                systemInDarkTheme = systemInDarkTheme,
+                amoledDarkPaper = amoledDarkPaper,
+                pdfBackgroundBitmap = pdfBgBitmap
             )
-        } else {
-            null
+            noteDao.updateThumbnailPath(noteId, relPath, System.currentTimeMillis())
         }
-        val relPath = vaultStorageManager.defaultThumbnailRelativePath(noteId)
-        val file = vaultStorageManager.resolveVaultFile(relPath)
-        thumbnailGenerator.writeThumbnailWebpAtomically(
-            targetFile = file,
-            page = firstPage,
-            strokes = firstPageStrokes,
-            template = template,
-            paperTheme = paperTheme,
-            systemInDarkTheme = systemInDarkTheme,
-            amoledDarkPaper = amoledDarkPaper,
-            pdfBackgroundBitmap = pdfBgBitmap
-        )
-        noteDao.updateThumbnailPath(noteId, relPath, System.currentTimeMillis())
     }
 
     companion object {
