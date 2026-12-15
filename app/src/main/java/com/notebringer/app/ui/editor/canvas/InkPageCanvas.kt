@@ -158,7 +158,8 @@ fun InkPageCanvas(
     onRotateImageBlock: (pageId: String, blockId: String) -> Unit = { _, _ -> },
     onDuplicateBlock: (pageId: String, blockId: String) -> Unit,
     onDeleteBlock: (pageId: String, blockId: String) -> Unit,
-    onCommitBlockTransform: (pageId: String, blockId: String, xPt: Float, yPt: Float, widthPt: Float, heightPt: Float) -> Unit,
+    onCommitBlockTransform: (pageId: String, blockId: String, targetPageId: String, xPt: Float, yPt: Float, widthPt: Float, heightPt: Float) -> Unit,
+    onMoveBlockToPage: (pageId: String, blockId: String, targetPageId: String) -> Unit = { _, _, _ -> },
     onOpenPageSorter: () -> Unit,
     onAddPageAtEnd: () -> Unit,
     modifier: Modifier = Modifier
@@ -182,6 +183,7 @@ fun InkPageCanvas(
     var stylusSideButtonDown by remember { mutableStateOf(false) }
     var rawStylusButtonDown by remember { mutableStateOf(false) }
     var overlayOriginInRoot by remember { mutableStateOf(Offset.Zero) }
+    var lassoActionBarBoundsRoot by remember { mutableStateOf<Rect?>(null) }
     var canvasWindowTopLeft by remember { mutableStateOf(Offset.Zero) }
     var canvasWindowSize by remember { mutableStateOf(IntSize.Zero) }
 
@@ -523,6 +525,10 @@ fun InkPageCanvas(
                         }
 
                         val tapInRoot = firstPointer.position + overlayOriginInRoot
+                        // Leave taps on the floating lasso controls to their own clickable nodes.
+                        if (lassoActionBarBoundsRoot?.contains(tapInRoot) == true) {
+                            return@awaitEachGesture
+                        }
                         val hitBlockEntry = if (firstChanges.size == 1) {
                             blockRootBounds.entries.firstOrNull { (_, rect) ->
                                 rect.contains(tapInRoot)
@@ -906,7 +912,25 @@ fun InkPageCanvas(
                         onRotateImageBlock = onRotateImageBlock,
                         onDuplicateBlock = onDuplicateBlock,
                         onDeleteBlock = onDeleteBlock,
-                        onCommitBlockTransform = onCommitBlockTransform
+                        onCommitBlockTransform = { sourcePageId, blockId, xPt, yPt, widthPt, heightPt ->
+                            val sourceMetric = layout.pages.firstOrNull { it.page.id == sourcePageId }
+                            if (sourceMetric == null) {
+                                onCommitBlockTransform(sourcePageId, blockId, sourcePageId, xPt, yPt, widthPt, heightPt)
+                            } else {
+                                val target = CrossPageBlockTransfer.resolve(
+                                    source = sourceMetric,
+                                    pages = layout.pages,
+                                    xPt = xPt,
+                                    yPt = yPt,
+                                    widthPt = widthPt,
+                                    heightPt = heightPt
+                                )
+                                onCommitBlockTransform(sourcePageId, blockId, target.pageId, target.xPt, target.yPt, widthPt, heightPt)
+                            }
+                        },
+                        onMoveBlockToPage = onMoveBlockToPage,
+                        previousPageId = layout.pages.getOrNull(metric.index - 1)?.page?.id,
+                        nextPageId = layout.pages.getOrNull(metric.index + 1)?.page?.id
                     )
                 }
             }
@@ -971,7 +995,8 @@ fun InkPageCanvas(
                     onRecolor = onLassoRecolor,
                     onDuplicate = onLassoDuplicate,
                     onDelete = onLassoDelete,
-                    modifier = Modifier.zIndex(4f)
+                    onActionBarBoundsChanged = { lassoActionBarBoundsRoot = it },
+                    modifier = Modifier.zIndex(20f)
                 )
             }
         }
@@ -1106,7 +1131,10 @@ private fun PageLayerBox(
     onRotateImageBlock: (pageId: String, blockId: String) -> Unit,
     onDuplicateBlock: (pageId: String, blockId: String) -> Unit,
     onDeleteBlock: (pageId: String, blockId: String) -> Unit,
-    onCommitBlockTransform: (pageId: String, blockId: String, xPt: Float, yPt: Float, widthPt: Float, heightPt: Float) -> Unit
+    onCommitBlockTransform: (pageId: String, blockId: String, xPt: Float, yPt: Float, widthPt: Float, heightPt: Float) -> Unit,
+    onMoveBlockToPage: (pageId: String, blockId: String, targetPageId: String) -> Unit,
+    previousPageId: String?,
+    nextPageId: String?
 ) {
     val density = LocalDensity.current
     val pageWidthDp = with(density) { metric.widthPx.toDp() }
@@ -1128,7 +1156,9 @@ private fun PageLayerBox(
             .graphicsLayer {
                 translationX = metric.originXPx
                 translationY = metric.originYPx
-                clip = true
+                // Allow a floating block to pass across a page boundary while dragging.
+                // Paper and ink layers retain their own page-sized drawing bounds.
+                clip = false
                 shape = RectangleShape
             }
             .zIndex(0f)
@@ -1224,7 +1254,7 @@ private fun PageLayerBox(
                     )
                 ) {
                     flowBlocks.forEach { block ->
-                        PageBlockItem(
+                        key(block.id) { PageBlockItem(
                             block = block,
                             metric = metric,
                             scalePxPerPt = pxPerPt,
@@ -1251,8 +1281,11 @@ private fun PageLayerBox(
                             onDuplicateBlock = onDuplicateBlock,
                             onDeleteBlock = onDeleteBlock,
                             onCommitBlockTransform = onCommitBlockTransform,
+                            onMoveBlockToPage = onMoveBlockToPage,
+                            previousPageId = previousPageId,
+                            nextPageId = nextPageId,
                             modifier = Modifier.fillMaxWidth()
-                        )
+                        ) }
                     }
                 }
             }
@@ -1260,7 +1293,7 @@ private fun PageLayerBox(
             if (floatingBlocks.isNotEmpty()) {
                 Box(modifier = Modifier.fillMaxSize()) {
                     floatingBlocks.forEach { block ->
-                        PageBlockItem(
+                        key(block.id) { PageBlockItem(
                             block = block,
                             metric = metric,
                             scalePxPerPt = pxPerPt,
@@ -1286,8 +1319,11 @@ private fun PageLayerBox(
                             onRotateImageBlock = onRotateImageBlock,
                             onDuplicateBlock = onDuplicateBlock,
                             onDeleteBlock = onDeleteBlock,
-                            onCommitBlockTransform = onCommitBlockTransform
-                        )
+                            onCommitBlockTransform = onCommitBlockTransform,
+                            onMoveBlockToPage = onMoveBlockToPage,
+                            previousPageId = previousPageId,
+                            nextPageId = nextPageId
+                        ) }
                     }
                 }
             }
@@ -1413,6 +1449,9 @@ private fun PageBlockItem(
     onDuplicateBlock: (pageId: String, blockId: String) -> Unit,
     onDeleteBlock: (pageId: String, blockId: String) -> Unit,
     onCommitBlockTransform: (pageId: String, blockId: String, xPt: Float, yPt: Float, widthPt: Float, heightPt: Float) -> Unit,
+    onMoveBlockToPage: (pageId: String, blockId: String, targetPageId: String) -> Unit,
+    previousPageId: String?,
+    nextPageId: String?,
     modifier: Modifier = Modifier
 ) {
     DisposableEffect(block.id) {
@@ -1452,6 +1491,8 @@ private fun PageBlockItem(
         onCropImage = { onCropImageBlock(metric.page.id, block.id) },
         onRotateImage = { onRotateImageBlock(metric.page.id, block.id) },
         onDuplicate = { onDuplicateBlock(metric.page.id, block.id) },
+        onMoveToPreviousPage = { previousPageId?.let { onMoveBlockToPage(metric.page.id, block.id, it) } },
+        onMoveToNextPage = { nextPageId?.let { onMoveBlockToPage(metric.page.id, block.id, it) } },
         onDelete = { onDeleteBlock(metric.page.id, block.id) },
         onTransformCommitted = { x, y, w, h ->
             onCommitBlockTransform(metric.page.id, block.id, x, y, w, h)

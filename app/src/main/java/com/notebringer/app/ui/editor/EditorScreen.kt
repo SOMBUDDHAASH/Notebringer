@@ -629,6 +629,7 @@ fun EditorScreen(
                         onDuplicateBlock = viewModel::duplicateBlock,
                         onDeleteBlock = viewModel::deleteBlock,
                         onCommitBlockTransform = viewModel::commitBlockTransform,
+                        onMoveBlockToPage = viewModel::moveBlockToPage,
                         onOpenPageSorter = { viewModel.setShowPageSorter(true) },
                         onAddPageAtEnd = { viewModel.appendBlankPage(scrollToNewPage = true) },
                         modifier = Modifier.fillMaxSize()

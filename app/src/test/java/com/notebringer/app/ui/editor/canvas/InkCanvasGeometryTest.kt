@@ -161,4 +161,33 @@ class InkCanvasGeometryTest {
         assertEquals(centroid.x, afterOverlayPx.x, 0.1f)
         assertEquals(centroid.y, afterOverlayPx.y, 0.1f)
     }
+
+    @Test
+    fun `cross page transfer assigns target page and converts coordinates to page local points`() {
+        val pages = sampleMixedPages()
+        val layout = InkCanvasGeometry.computeLayout(
+            pages = pages,
+            pageMode = PageMode.INFINITE,
+            viewportWidthPx = 1200f,
+            horizontalPaddingPx = 24f,
+            pageGapPx = 0f,
+            userZoom = 1f,
+            panXPx = 0f,
+            scrollYPx = 0f
+        )
+        val source = layout.pages[0]
+        val target = layout.pages[1]
+        val moved = CrossPageBlockTransfer.resolve(
+            source = source,
+            pages = layout.pages,
+            xPt = 150f,
+            yPt = source.page.heightPt + 30f,
+            widthPt = 120f,
+            heightPt = 60f
+        )
+
+        assertEquals(target.page.id, moved.pageId)
+        assertEquals(150f + source.docLeftPt - target.docLeftPt, moved.xPt, 0.01f)
+        assertEquals(30f, moved.yPt, 0.01f)
+    }
 }

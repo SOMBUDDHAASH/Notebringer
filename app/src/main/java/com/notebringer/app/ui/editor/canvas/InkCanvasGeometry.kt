@@ -47,6 +47,52 @@ data class DocumentLayoutSnapshot(
     val maxPageWidthPx: Float
 )
 
+data class CrossPageBlockPosition(
+    val pageId: String,
+    val xPt: Float,
+    val yPt: Float
+)
+
+/**
+ * Maps a dragged block through document coordinates and onto the page under its center.
+ * A block released in a page gap stays on its source page and is clamped to that page.
+ */
+object CrossPageBlockTransfer {
+    fun resolve(
+        source: PageLayoutMetric,
+        pages: List<PageLayoutMetric>,
+        xPt: Float,
+        yPt: Float,
+        widthPt: Float,
+        heightPt: Float
+    ): CrossPageBlockPosition {
+        val width = widthPt.coerceAtLeast(1f)
+        val height = heightPt.coerceAtLeast(1f)
+        val centerDocumentX = source.docLeftPt + xPt + width * 0.5f
+        val centerDocumentY = source.docTopPt + yPt + height * 0.5f
+        val target = pages.firstOrNull { metric ->
+            centerDocumentY >= metric.docTopPt &&
+                centerDocumentY < metric.docTopPt + metric.page.heightPt
+        }
+
+        if (target == null || target.page.id == source.page.id) {
+            return CrossPageBlockPosition(
+                pageId = source.page.id,
+                xPt = xPt.coerceIn(0f, (source.page.widthPt - width).coerceAtLeast(0f)),
+                yPt = yPt.coerceIn(0f, (source.page.heightPt - height).coerceAtLeast(0f))
+            )
+        }
+
+        return CrossPageBlockPosition(
+            pageId = target.page.id,
+            xPt = (centerDocumentX - target.docLeftPt - width * 0.5f)
+                .coerceIn(0f, (target.page.widthPt - width).coerceAtLeast(0f)),
+            yPt = (centerDocumentY - target.docTopPt - height * 0.5f)
+                .coerceIn(0f, (target.page.heightPt - height).coerceAtLeast(0f))
+        )
+    }
+}
+
 object InkCanvasGeometry {
 
     fun computeLayout(

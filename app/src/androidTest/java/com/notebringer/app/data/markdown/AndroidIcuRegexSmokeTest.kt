@@ -77,6 +77,25 @@ class AndroidIcuRegexSmokeTest {
     }
 
     @Test
+    fun inlineLatexTokensRemainUnescapedOnAndroid() {
+        val input = """$\text{bits}$, $2^{20}$, $\overline{\text{RD}}$, and I/O."""
+        val normalized = AiClipboardNormalizer.normalize(input).markdown
+
+        assertTrue(normalized.contains("$\\text{bits}$"))
+        assertTrue(normalized.contains("$2^{20}$"))
+        assertTrue(normalized.contains("$\\overline{\\text{RD}}$"))
+        assertTrue(normalized.contains("I/O"))
+        assertFalse(normalized.contains("\\backslash"))
+        assertFalse(normalized.contains("\\{"))
+        val math = MarkdownMathParser.parseInlines(normalized)
+            .filterIsInstance<MarkdownInline.InlineMath>()
+            .map { it.latex }
+        assertTrue(math.contains("\\text{bits}"))
+        assertTrue(math.contains("2^{20}"))
+        assertTrue(math.contains("\\overline{\\text{RD}}"))
+    }
+
+    @Test
     fun allHoistedRegexPatternsRecompileUnderAndroidPatternNative() {
         val holders: List<Any> = listOf(
             AiClipboardNormalizer,

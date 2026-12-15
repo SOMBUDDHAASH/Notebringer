@@ -34,6 +34,24 @@ class AiClipboardNormalizerTest {
     }
 
     @Test
+    fun `preserves math backslashes braces and ordinary slash text without escaping`() {
+        val raw = """
+            $\text{bits}$ and $2^{20}$ and $\overline{\text{RD}}$; ratio I/O.
+            $$\Sigma + 2^{20}$$
+        """.trimIndent()
+
+        val markdown = AiClipboardNormalizer.normalize(raw).markdown
+
+        assertTrue(markdown.contains("$\\text{bits}$"))
+        assertTrue(markdown.contains("$2^{20}$"))
+        assertTrue(markdown.contains("$\\overline{\\text{RD}}$"))
+        assertTrue(markdown.contains("I/O"))
+        assertTrue(markdown.contains("$$\\Sigma + 2^{20}$$"))
+        assertFalse(markdown.contains("\\backslash"))
+        assertFalse(markdown.contains("\\{"))
+    }
+
+    @Test
     fun `shields fenced code blocks and inline code spans from delimiter conversion`() {
         val raw = """
             Use regex `\[a-z\]` and inline `\(x\)`.

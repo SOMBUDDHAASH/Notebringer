@@ -92,7 +92,8 @@ class SharedLatexBitmapRenderer private constructor(
         if (latex.isBlank() || !KatexAssetAvailability.isAvailable(appContext)) return null
         if (System.currentTimeMillis() < webViewCooldownUntilMs) return null
         val safeFontPt = fontSizePt.takeIf { it.isFinite() }?.coerceIn(8f, 64f) ?: 15f
-        val safeDensity = density.takeIf { it.isFinite() }?.coerceIn(1f, 4f) ?: 2f
+        val logicalDensity = density.takeIf { it.isFinite() && it > 0f } ?: 1f
+        val safeDensity = logicalDensity.coerceIn(2f, 3f)
         val densityBucket = (safeDensity * 100f).roundToInt().coerceIn(100, 400)
         val key = LatexBitmapKey(
             latex = latex,
@@ -117,7 +118,8 @@ class SharedLatexBitmapRenderer private constructor(
                         containerWidthPt = widthBucketPt.coerceAtLeast(48).toFloat(),
                         textColorArgb = textColorArgb,
                         fontSizePt = safeFontPt,
-                        density = safeDensity
+                        density = safeDensity,
+                        logicalDensity = logicalDensity
                     )
                 }
             }.getOrNull()
@@ -187,7 +189,8 @@ class SharedLatexBitmapRenderer private constructor(
         containerWidthPt: Float,
         textColorArgb: Int,
         fontSizePt: Float,
-        density: Float
+        density: Float,
+        logicalDensity: Float
     ): LatexBitmapEntry? {
         val wv = ensureWebViewOnMain() ?: return null
         val dpr = measuredDpr.coerceAtLeast(1f)
@@ -242,8 +245,8 @@ class SharedLatexBitmapRenderer private constructor(
                 canvas.scale(downscale, downscale)
             }
             wv.draw(canvas)
-            val widthDp = (bmpW / density).takeIf { it.isFinite() }?.coerceAtLeast(14f) ?: 24f
-            val heightDp = (bmpH / density).takeIf { it.isFinite() }?.coerceAtLeast(18f) ?: 22f
+            val widthDp = (bmpW / logicalDensity).takeIf { it.isFinite() }?.coerceAtLeast(14f) ?: 24f
+            val heightDp = (bmpH / logicalDensity).takeIf { it.isFinite() }?.coerceAtLeast(18f) ?: 22f
             LatexBitmapEntry(
                 imageBitmap = bitmap.asImageBitmap(),
                 byteCount = bitmap.byteCount,

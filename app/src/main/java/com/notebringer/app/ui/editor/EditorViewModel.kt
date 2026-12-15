@@ -57,6 +57,7 @@ import com.notebringer.app.ui.editor.canvas.DocumentLayoutSnapshot
 import com.notebringer.app.ui.editor.canvas.InkCanvasGeometry
 import com.notebringer.app.ui.editor.components.AudioRecordingItem
 import com.notebringer.app.ui.editor.history.BlockEditorCommand
+import com.notebringer.app.ui.editor.history.CrossPageBlockMoveCommand
 import com.notebringer.app.ui.editor.history.EditorCommand
 import com.notebringer.app.ui.editor.history.EditorHistoryManager
 import com.notebringer.app.ui.editor.history.IndexedStroke
@@ -1248,12 +1249,46 @@ class EditorViewModel @Inject constructor(
     fun commitBlockTransform(
         pageId: String,
         blockId: String,
+        targetPageId: String,
         xPt: Float,
         yPt: Float,
         widthPt: Float,
         heightPt: Float
     ) {
         val target = _uiState.value.blocksByPage[pageId].orEmpty().firstOrNull { it.id == blockId } ?: return
+        if (targetPageId != pageId) {
+            val destinationPage = _uiState.value.pages.firstOrNull { it.id == targetPageId } ?: return
+            val moved = target.copy(
+                pageId = targetPageId,
+                xPt = xPt.coerceIn(0f, (destinationPage.widthPt - widthPt).coerceAtLeast(0f)),
+                yPt = yPt.coerceIn(0f, (destinationPage.heightPt - heightPt).coerceAtLeast(0f)),
+                widthPt = widthPt,
+                heightPt = heightPt,
+                updatedAt = System.currentTimeMillis()
+            )
+            val sourceBlocks = _uiState.value.blocksByPage[pageId].orEmpty().filterNot { it.id == blockId }
+            val targetBlocks = _uiState.value.blocksByPage[targetPageId].orEmpty() + moved
+            historyManager.record(
+                CrossPageBlockMoveCommand(
+                    pageId = pageId,
+                    targetPageId = targetPageId,
+                    before = target,
+                    after = moved
+                )
+            )
+            dirtyBlockUpserts[blockId] = moved
+            dirtyBlockDeletes.remove(blockId)
+            _uiState.update { state ->
+                state.copy(
+                    blocksByPage = state.blocksByPage +
+                        (pageId to sourceBlocks) +
+                        (targetPageId to targetBlocks.sortedBy { it.zIndex }),
+                    selectedBlockId = blockId
+                )
+            }
+            scheduleDebouncedSave()
+            return
+        }
         if (target.xPt == xPt && target.yPt == yPt &&
             target.widthPt == widthPt && target.heightPt == heightPt
         ) {
@@ -1288,6 +1323,21 @@ class EditorViewModel @Inject constructor(
                 heightPt = heightPt,
                 updatedAt = System.currentTimeMillis()
             )
+        )
+    }
+
+    fun moveBlockToPage(pageId: String, blockId: String, targetPageId: String) {
+        if (pageId == targetPageId) return
+        val block = _uiState.value.blocksByPage[pageId].orEmpty().firstOrNull { it.id == blockId } ?: return
+        val target = _uiState.value.pages.firstOrNull { it.id == targetPageId } ?: return
+        commitBlockTransform(
+            pageId = pageId,
+            blockId = blockId,
+            targetPageId = targetPageId,
+            xPt = block.xPt.coerceIn(0f, (target.widthPt - block.widthPt).coerceAtLeast(0f)),
+            yPt = block.yPt.coerceIn(0f, (target.heightPt - block.heightPt).coerceAtLeast(0f)),
+            widthPt = block.widthPt,
+            heightPt = block.heightPt
         )
     }
 
@@ -2281,6 +2331,26 @@ class EditorViewModel @Inject constructor(
                     s.copy(
                         blocksByPage = s.blocksByPage + (cmd.pageId to mutated.sortedBy { it.zIndex }),
                         selectedBlockId = s.selectedBlockId?.takeIf { id -> id in afterById }
+                    )
+                }
+                scheduleDebouncedSave()
+            }
+            is CrossPageBlockMoveCommand -> {
+                val from = if (isUndo) cmd.targetPageId else cmd.pageId
+                val to = if (isUndo) cmd.pageId else cmd.targetPageId
+                val block = if (isUndo) cmd.before else cmd.after
+                val state = _uiState.value
+                val sourceBlocks = state.blocksByPage[from].orEmpty().filterNot { it.id == block.id }
+                val targetBlocks = state.blocksByPage[to].orEmpty().filterNot { it.id == block.id } + block
+                val normalized = block.copy(pageId = to, updatedAt = System.currentTimeMillis())
+                dirtyBlockUpserts[block.id] = normalized
+                dirtyBlockDeletes.remove(block.id)
+                _uiState.update { current ->
+                    current.copy(
+                        blocksByPage = current.blocksByPage +
+                            (from to sourceBlocks) +
+                            (to to (targetBlocks.filterNot { it.id == block.id } + normalized).sortedBy { it.zIndex }),
+                        selectedBlockId = block.id
                     )
                 }
                 scheduleDebouncedSave()

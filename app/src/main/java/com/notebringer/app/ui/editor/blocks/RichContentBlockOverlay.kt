@@ -27,6 +27,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoFixHigh
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.ChevronLeft
+import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Crop
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Description
@@ -57,6 +59,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -143,6 +146,8 @@ fun RichContentBlockOverlay(
     onCropImage: () -> Unit = {},
     onRotateImage: () -> Unit = {},
     onDuplicate: () -> Unit,
+    onMoveToPreviousPage: () -> Unit = {},
+    onMoveToNextPage: () -> Unit = {},
     onDelete: () -> Unit,
     onTransformCommitted: (newXPt: Float, newYPt: Float, newWidthPt: Float, newHeightPt: Float) -> Unit,
     modifier: Modifier = Modifier
@@ -155,7 +160,7 @@ fun RichContentBlockOverlay(
     var dragYPt by remember(block.id, block.yPt) { mutableFloatStateOf(block.yPt) }
     var dragWidthPt by remember(block.id, block.widthPt) { mutableFloatStateOf(block.widthPt) }
     var dragHeightPt by remember(block.id, block.heightPt) { mutableFloatStateOf(block.heightPt) }
-    var draftFieldValue by remember(block.id, block.isEditingRaw) {
+    var draftFieldValue by remember(block.id) {
         mutableStateOf(
             TextFieldValue(
                 text = block.rawContent,
@@ -164,12 +169,19 @@ fun RichContentBlockOverlay(
         )
     }
 
-    LaunchedEffect(block.rawContent) {
-        if (draftFieldValue.text != block.rawContent) {
+    LaunchedEffect(block.id, block.rawContent, block.isEditingRaw) {
+        if (!block.isEditingRaw && draftFieldValue.text != block.rawContent) {
             draftFieldValue = TextFieldValue(
                 text = block.rawContent,
                 selection = TextRange(block.rawContent.length)
             )
+        }
+    }
+
+    LaunchedEffect(block.id, block.isEditingRaw, draftFieldValue.text) {
+        if (block.isEditingRaw) {
+            kotlinx.coroutines.delay(250)
+            onRawContentChange(draftFieldValue.text)
         }
     }
 
@@ -202,10 +214,6 @@ fun RichContentBlockOverlay(
                 selection = TextRange(safeCursor)
             )
             onConsumePendingTextReplacement()
-            runCatching {
-                textFocusRequester.requestFocus()
-                keyboardController?.show()
-            }
         }
     }
 
@@ -217,8 +225,8 @@ fun RichContentBlockOverlay(
         }
     }
 
-    val textColor = if (isDarkPaper) Color(0xFFF1F5F9) else Color(0xFF111827)
-    val textColorArgb = if (isDarkPaper) 0xFFF1F5F9.toInt() else 0xFF111827.toInt()
+    val textColor = MaterialTheme.colorScheme.onSurface
+    val textColorArgb = textColor.toArgb()
     val cardBg = if (isSelected) {
         if (isDarkPaper) Color(0xCC161922) else Color(0xE6FFFFFF)
     } else {
@@ -264,6 +272,8 @@ fun RichContentBlockOverlay(
                     cm?.setPrimaryClip(ClipData.newPlainText("Notebringer Block", block.rawContent))
                 },
                 onDuplicate = onDuplicate,
+                onMoveToPreviousPage = onMoveToPreviousPage,
+                onMoveToNextPage = onMoveToNextPage,
                 onDelete = onDelete
             )
             Spacer(modifier = Modifier.height(4.dp))
@@ -296,8 +306,9 @@ fun RichContentBlockOverlay(
                                             val dyPt = dragAmount.y / scalePxPerPt.coerceAtLeast(1e-4f)
                                             dragXPt = (dragXPt + dxPt)
                                                 .coerceIn(0f, (pageWidthPt - dragWidthPt).coerceAtLeast(0f))
-                                            dragYPt = (dragYPt + dyPt)
-                                                .coerceIn(0f, (pageHeightPt - 40f).coerceAtLeast(0f))
+                                            // Keep the drag in document-flow points. The canvas resolves
+                                            // the destination page when the gesture ends.
+                                            dragYPt = (dragYPt + dyPt).coerceAtLeast(-dragHeightPt)
                                         },
                                         onDragEnd = {
                                             onTransformCommitted(dragXPt, dragYPt, dragWidthPt, dragHeightPt)
@@ -446,7 +457,6 @@ fun RichContentBlockOverlay(
                                         value = draftFieldValue,
                                         onValueChange = { updated ->
                                             draftFieldValue = updated
-                                            onRawContentChange(updated.text)
                                         },
                                         placeholder = {
                                             Text(
@@ -520,7 +530,6 @@ fun RichContentBlockOverlay(
                                                                             selection = TextRange(applied.newCursorIndex)
                                                                         )
                                                                         onRawContentChange(applied.newText)
-                                                                        runCatching { textFocusRequester.requestFocus() }
                                                                     }
                                                                 }
                                                                 .padding(horizontal = 10.dp, vertical = 7.dp),
@@ -615,7 +624,6 @@ fun RichContentBlockOverlay(
                                                                             selection = TextRange(applied.newCursorIndex)
                                                                         )
                                                                         onRawContentChange(applied.newText)
-                                                                        runCatching { textFocusRequester.requestFocus() }
                                                                     }
                                                                     .padding(horizontal = 10.dp, vertical = 7.dp),
                                                                 verticalAlignment = Alignment.CenterVertically,
@@ -655,7 +663,6 @@ fun RichContentBlockOverlay(
                                                                             selection = TextRange(applied.newCursorIndex)
                                                                         )
                                                                         onRawContentChange(applied.newText)
-                                                                        runCatching { textFocusRequester.requestFocus() }
                                                                     }
                                                                     .padding(horizontal = 10.dp, vertical = 7.dp),
                                                                 verticalAlignment = Alignment.CenterVertically,
@@ -777,17 +784,27 @@ fun RichContentBlockOverlay(
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
                             .padding(3.dp)
-                            .size(22.dp)
+                            .size(40.dp)
                             .pointerInput(block.id, scalePxPerPt, pageWidthPt, pageHeightPt) {
                                 detectDragGestures(
                                     onDrag = { change, dragAmount ->
                                         change.consume()
                                         val dwPt = dragAmount.x / scalePxPerPt.coerceAtLeast(1e-4f)
                                         val dhPt = dragAmount.y / scalePxPerPt.coerceAtLeast(1e-4f)
-                                        dragWidthPt = (dragWidthPt + dwPt)
-                                            .coerceIn(MIN_BLOCK_WIDTH_PT, (pageWidthPt - dragXPt).coerceAtLeast(MIN_BLOCK_WIDTH_PT))
-                                        dragHeightPt = (dragHeightPt + dhPt)
-                                            .coerceIn(MIN_BLOCK_HEIGHT_PT, (pageHeightPt - dragYPt).coerceAtLeast(MIN_BLOCK_HEIGHT_PT))
+                                        val maxWidth = (pageWidthPt - dragXPt).coerceAtLeast(MIN_BLOCK_WIDTH_PT)
+                                        val maxHeight = (pageHeightPt - dragYPt).coerceAtLeast(MIN_BLOCK_HEIGHT_PT)
+                                        if (block.type == ContentBlockType.IMAGE) {
+                                            val aspect = (block.widthPt / block.heightPt.coerceAtLeast(1f)).coerceAtLeast(0.01f)
+                                            val proposedWidth = (dragWidthPt + dwPt).coerceIn(
+                                                MIN_BLOCK_WIDTH_PT,
+                                                minOf(maxWidth, maxHeight * aspect)
+                                            )
+                                            dragWidthPt = proposedWidth
+                                            dragHeightPt = proposedWidth / aspect
+                                        } else {
+                                            dragWidthPt = (dragWidthPt + dwPt).coerceIn(MIN_BLOCK_WIDTH_PT, maxWidth)
+                                            dragHeightPt = (dragHeightPt + dhPt).coerceIn(MIN_BLOCK_HEIGHT_PT, maxHeight)
+                                        }
                                     },
                                     onDragEnd = {
                                         onTransformCommitted(dragXPt, dragYPt, dragWidthPt, dragHeightPt)
@@ -824,6 +841,8 @@ private fun BlockFloatingActionBar(
     onBringToFront: () -> Unit,
     onCopyAll: () -> Unit,
     onDuplicate: () -> Unit,
+    onMoveToPreviousPage: () -> Unit,
+    onMoveToNextPage: () -> Unit,
     onDelete: () -> Unit
 ) {
     Surface(
@@ -837,6 +856,12 @@ private fun BlockFloatingActionBar(
             verticalAlignment = Alignment.CenterVertically
         ) {
             if (block.type == ContentBlockType.IMAGE) {
+                IconButton(onClick = onMoveToPreviousPage, modifier = Modifier.size(32.dp)) {
+                    Icon(Icons.Outlined.ChevronLeft, contentDescription = "Move to previous page", modifier = Modifier.size(18.dp))
+                }
+                IconButton(onClick = onMoveToNextPage, modifier = Modifier.size(32.dp)) {
+                    Icon(Icons.Outlined.ChevronRight, contentDescription = "Move to next page", modifier = Modifier.size(18.dp))
+                }
                 IconButton(onClick = onCropImage, modifier = Modifier.size(32.dp)) {
                     Icon(
                         imageVector = Icons.Outlined.Crop,

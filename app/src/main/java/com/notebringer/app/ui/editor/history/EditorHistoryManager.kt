@@ -254,6 +254,14 @@ sealed interface BlockEditorCommand : EditorCommand {
     }
 }
 
+/** A single reversible move that changes a block's owning page without duplicating its row. */
+data class CrossPageBlockMoveCommand(
+    override val pageId: String,
+    val targetPageId: String,
+    val before: ContentBlockEntity,
+    val after: ContentBlockEntity
+) : EditorCommand
+
 /**
  * Bounded per-note Command Pattern Undo/Redo stack (max 100 steps).
  */
@@ -295,8 +303,11 @@ class EditorHistoryManager(
     }
 
     fun purgeForPage(pageId: String) {
-        undoStack.removeAll { it.pageId == pageId }
-        redoStack.removeAll { it.pageId == pageId }
+        fun belongsToPage(command: EditorCommand): Boolean =
+            command.pageId == pageId ||
+                (command is CrossPageBlockMoveCommand && command.targetPageId == pageId)
+        undoStack.removeAll(::belongsToPage)
+        redoStack.removeAll(::belongsToPage)
         publishFlags()
     }
 

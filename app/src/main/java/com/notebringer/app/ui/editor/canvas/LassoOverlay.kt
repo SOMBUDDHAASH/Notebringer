@@ -23,12 +23,15 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -39,6 +42,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import com.notebringer.app.data.ink.Bounds2D
 import com.notebringer.app.data.ink.InkBrushFactory
 import com.notebringer.app.data.ink.Point2D
@@ -66,12 +70,16 @@ fun LassoOverlay(
     onRecolor: (Int) -> Unit,
     onDuplicate: () -> Unit,
     onDelete: () -> Unit,
+    onActionBarBoundsChanged: (androidx.compose.ui.geometry.Rect?) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val primaryColor = MaterialTheme.colorScheme.primary
     val handleFill = MaterialTheme.colorScheme.surface
     val density = LocalDensity.current
     var showRecolorStrip by remember(selectionBoundsPt, selectedCount) { mutableStateOf(false) }
+    DisposableEffect(Unit) {
+        onDispose { onActionBarBoundsChanged(null) }
+    }
 
     Box(modifier = modifier.fillMaxSize()) {
         Canvas(modifier = Modifier.fillMaxSize()) {
@@ -150,7 +158,10 @@ fun LassoOverlay(
             }
 
             Surface(
-                modifier = Modifier.offset { IntOffset(barOffsetX, barOffsetY) },
+                modifier = Modifier
+                    .offset { IntOffset(barOffsetX, barOffsetY) }
+                    .zIndex(10f)
+                    .onGloballyPositioned { onActionBarBoundsChanged(it.boundsInRoot()) },
                 shape = MaterialTheme.shapes.medium,
                 color = MaterialTheme.colorScheme.surfaceContainerHighest,
                 tonalElevation = 6.dp,
