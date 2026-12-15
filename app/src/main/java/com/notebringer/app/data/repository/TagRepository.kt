@@ -177,6 +177,21 @@ class TagRepository @Inject constructor(
         }
     }
 
+    suspend fun deleteLabelByName(noteId: String, rawName: String) {
+        val cleanName = rawName.trim().removePrefix("#").removePrefix("~").trim()
+        if (cleanName.isEmpty()) return
+        vaultMutationCoordinator.withVaultWriteLock {
+            database.withTransaction {
+                val existing = attributeDao.findByTypeAndName(noteId, AttributeType.LABEL, cleanName)
+                if (existing != null) {
+                    attributeDao.deleteById(existing.id)
+                    noteDao.touchUpdatedAt(noteId, System.currentTimeMillis())
+                    tagsCacheSyncHelper.syncSubtree(noteId)
+                }
+            }
+        }
+    }
+
     /** Backwards-compatible wrapper updating a non-inheritable label attribute. */
     suspend fun upsertNoteAttribute(noteId: String, rawKey: String, rawValue: String): Boolean =
         upsertLabelAttribute(noteId, rawKey, rawValue, isInheritable = false)

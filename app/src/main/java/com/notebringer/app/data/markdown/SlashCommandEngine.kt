@@ -1,5 +1,7 @@
 package com.notebringer.app.data.markdown
 
+import com.notebringer.app.data.local.entity.NoteEntity
+
 enum class SlashCommandId {
     H1,
     H2,
@@ -21,6 +23,12 @@ data class SlashCommandItem(
 )
 
 data class ActiveSlashQuery(
+    val startIndex: Int,
+    val endIndex: Int,
+    val query: String
+)
+
+data class ActiveWikiLinkQuery(
     val startIndex: Int,
     val endIndex: Int,
     val query: String
@@ -154,6 +162,86 @@ object SlashCommandEngine {
         return SlashReplacementResult(
             newText = updated,
             newCursorIndex = (safeStart + cursorOffsetInSnippet).coerceIn(0, updated.length)
+        )
+    }
+
+    /**
+     * Detects an open `[[query` wiki-link autocomplete token immediately preceding [cursorIndex].
+     * Stops scanning on newline or closing `]` so completed `[[Note]]` links do not re-trigger.
+     */
+    fun detectActiveWikiLinkQuery(text: String, cursorIndex: Int): ActiveWikiLinkQuery? {
+        val safeCursor = cursorIndex.coerceIn(0, text.length)
+        var scan = safeCursor - 1
+        while (scan >= 0) {
+            val ch = text[scan]
+            if (ch == '\n' || ch == '\r' || ch == ']') {
+                return null
+            }
+            if (ch == '[') {
+                if (scan > 0 && text[scan - 1] == '[') {
+                    val bracketStart = scan - 1
+                    val query = text.substring(scan + 1, safeCursor)
+                    if (query.length > 100 || query.contains('[')) return null
+                    return ActiveWikiLinkQuery(
+                        startIndex = bracketStart,
+                        endIndex = safeCursor,
+                        query = query
+                    )
+                }
+                return null
+            }
+            scan--
+        }
+        return null
+    }
+
+    fun filterWikiLinkCandidates(
+        notes: List<NoteEntity>,
+        currentNoteId: String,
+        query: String,
+        limit: Int = 12
+    ): List<NoteEntity> {
+        val eligible = notes.filter { note ->
+            !note.isTrashed && !note.isLocked && !note.isFolder && note.id != currentNoteId
+        }
+        val cleaned = query.trim()
+        val ordered = if (cleaned.isEmpty()) {
+            eligible.sortedBy { it.title.lowercase() }
+        } else {
+            val startsWith = eligible.filter { it.title.startsWith(cleaned, ignoreCase = true) }
+                .sortedBy { it.title.lowercase() }
+            val contains = eligible.filter {
+                !it.title.startsWith(cleaned, ignoreCase = true) &&
+                    it.title.contains(cleaned, ignoreCase = true)
+            }.sortedBy { it.title.lowercase() }
+            startsWith + contains
+        }
+        return ordered.take(limit)
+    }
+
+    fun applyWikiLinkSelection(
+        text: String,
+        activeQuery: ActiveWikiLinkQuery,
+        targetTitle: String
+    ): SlashReplacementResult {
+        val safeStart = activeQuery.startIndex.coerceIn(0, text.length)
+        var safeEnd = activeQuery.endIndex.coerceIn(safeStart, text.length)
+        // Consume auto-closed ']]' immediately after cursor if present
+        if (safeEnd + 1 < text.length && text[safeEnd] == ']' && text[safeEnd + 1] == ']') {
+            safeEnd += 2
+        } else if (safeEnd < text.length && text[safeEnd] == ']') {
+            safeEnd += 1
+        }
+        val cleanTitle = targetTitle.trim()
+        val token = "[[$cleanTitle]]"
+        val updated = buildString(text.length + token.length) {
+            append(text, 0, safeStart)
+            append(token)
+            append(text, safeEnd, text.length)
+        }
+        return SlashReplacementResult(
+            newText = updated,
+            newCursorIndex = (safeStart + token.length).coerceIn(0, updated.length)
         )
     }
 }

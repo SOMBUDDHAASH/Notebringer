@@ -21,7 +21,10 @@ object TagsCacheBuilder {
             if (attr.type != AttributeType.LABEL) continue
             val k = attr.name.trim().removePrefix("#")
             if (k.equals("savedSearch", ignoreCase = true) ||
-                k.equals("searchString", ignoreCase = true)
+                k.equals("searchString", ignoreCase = true) ||
+                k.equals("viewType", ignoreCase = true) ||
+                k.equals("kanbanGroupBy", ignoreCase = true) ||
+                k.equals("calendarRoot", ignoreCase = true)
             ) {
                 continue
             }

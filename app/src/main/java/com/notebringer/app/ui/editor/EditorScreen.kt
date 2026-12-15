@@ -584,6 +584,12 @@ fun EditorScreen(
                         onSmartLinkError = viewModel::postStatusMessage,
                         pendingBlockTextReplacement = uiState.pendingBlockTextReplacement,
                         onConsumePendingTextReplacement = viewModel::consumeBlockTextReplacement,
+                        currentNoteId = viewModel.noteId,
+                        availableWikiLinkNotes = remember(uiState.allActiveNotes, viewModel.noteId) {
+                            uiState.allActiveNotes.filter {
+                                !it.isTrashed && !it.isLocked && !it.isFolder && it.id != viewModel.noteId
+                            }
+                        },
                         onOpenWikiLink = viewModel::onWikiLinkClicked,
                         onRequestSlashLinkPicker = viewModel::requestSlashLinkPicker,
                         lassoPageId = uiState.lassoPageId,
@@ -794,9 +800,14 @@ fun EditorScreen(
     }
 
     uiState.pendingSlashLinkRequest?.let {
+        val unlockedLinkNotes = remember(uiState.allActiveNotes, viewModel.noteId) {
+            uiState.allActiveNotes.filter {
+                !it.isTrashed && !it.isLocked && !it.isFolder && it.id != viewModel.noteId
+            }
+        }
         SlashNotePickerDialog(
             currentNoteId = viewModel.noteId,
-            availableNotes = uiState.allActiveNotes,
+            availableNotes = unlockedLinkNotes,
             onSelectTitle = viewModel::completeSlashLinkSelection,
             onDismiss = viewModel::dismissSlashLinkPicker
         )

@@ -29,6 +29,7 @@ import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Crop
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.DragHandle
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FileCopy
@@ -67,6 +68,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -80,6 +82,7 @@ import coil.transform.Transformation
 import com.notebringer.app.data.local.entity.BlockPlacement
 import com.notebringer.app.data.local.entity.ContentBlockEntity
 import com.notebringer.app.data.local.entity.ContentBlockType
+import com.notebringer.app.data.local.entity.NoteEntity
 import com.notebringer.app.data.local.storage.VaultStorageManager
 import com.notebringer.app.data.markdown.ActiveSlashQuery
 import com.notebringer.app.data.markdown.AiClipboardNormalizer
@@ -126,6 +129,8 @@ fun RichContentBlockOverlay(
     onSmartLinkError: (String) -> Unit = {},
     pendingTextReplacement: PendingBlockTextReplacement? = null,
     onConsumePendingTextReplacement: () -> Unit = {},
+    currentNoteId: String = "",
+    availableWikiLinkNotes: List<NoteEntity> = emptyList(),
     onOpenWikiLink: (String) -> Unit = {},
     onRequestSlashLinkPicker: (ActiveSlashQuery) -> Unit = {},
     onSelect: () -> Unit,
@@ -413,6 +418,27 @@ fun RichContentBlockOverlay(
                                     emptyList()
                                 }
                             }
+                            val activeWikiQuery = remember(draftFieldValue, activeSlashQuery) {
+                                if (activeSlashQuery == null) {
+                                    SlashCommandEngine.detectActiveWikiLinkQuery(
+                                        text = draftFieldValue.text,
+                                        cursorIndex = draftFieldValue.selection.start
+                                    )
+                                } else {
+                                    null
+                                }
+                            }
+                            val matchingWikiNotes = remember(activeWikiQuery?.query, availableWikiLinkNotes, currentNoteId) {
+                                if (activeWikiQuery != null) {
+                                    SlashCommandEngine.filterWikiLinkCandidates(
+                                        notes = availableWikiLinkNotes,
+                                        currentNoteId = currentNoteId,
+                                        query = activeWikiQuery.query
+                                    )
+                                } else {
+                                    emptyList()
+                                }
+                            }
 
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Box(modifier = Modifier.fillMaxWidth()) {
@@ -452,7 +478,10 @@ fun RichContentBlockOverlay(
                                     if (isInteractive && activeSlashQuery != null && filteredSlashCommands.isNotEmpty()) {
                                         Popup(
                                             alignment = Alignment.TopStart,
-                                            properties = PopupProperties(focusable = false)
+                                            properties = PopupProperties(
+                                                focusable = false,
+                                                clippingEnabled = true
+                                            )
                                         ) {
                                             Surface(
                                                 shape = MaterialTheme.shapes.medium,
@@ -529,6 +558,124 @@ fun RichContentBlockOverlay(
                                                             HorizontalDivider(
                                                                 color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
                                                             )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    } else if (isInteractive && activeWikiQuery != null) {
+                                        val rawTypedTitle = activeWikiQuery.query.trim()
+                                        val hasExactMatch = matchingWikiNotes.any {
+                                            it.title.equals(rawTypedTitle, ignoreCase = true)
+                                        }
+                                        if (matchingWikiNotes.isNotEmpty() || rawTypedTitle.isNotEmpty()) {
+                                            Popup(
+                                                alignment = Alignment.TopStart,
+                                                properties = PopupProperties(
+                                                    focusable = false,
+                                                    clippingEnabled = true
+                                                )
+                                            ) {
+                                                Surface(
+                                                    shape = MaterialTheme.shapes.medium,
+                                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                                    tonalElevation = 6.dp,
+                                                    shadowElevation = 8.dp,
+                                                    border = BorderStroke(
+                                                        1.dp,
+                                                        MaterialTheme.colorScheme.outlineVariant
+                                                    ),
+                                                    modifier = Modifier
+                                                        .width(268.dp)
+                                                        .heightIn(max = 220.dp)
+                                                ) {
+                                                    Column(
+                                                        modifier = Modifier
+                                                            .verticalScroll(rememberScrollState())
+                                                            .padding(vertical = 4.dp)
+                                                    ) {
+                                                        Text(
+                                                            text = "Link to note [[…]]",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                                        )
+                                                        matchingWikiNotes.forEachIndexed { idx, candidate ->
+                                                            Row(
+                                                                modifier = Modifier
+                                                                    .fillMaxWidth()
+                                                                    .clickable {
+                                                                        val applied = SlashCommandEngine.applyWikiLinkSelection(
+                                                                            text = draftFieldValue.text,
+                                                                            activeQuery = activeWikiQuery,
+                                                                            targetTitle = candidate.title
+                                                                        )
+                                                                        draftFieldValue = TextFieldValue(
+                                                                            text = applied.newText,
+                                                                            selection = TextRange(applied.newCursorIndex)
+                                                                        )
+                                                                        onRawContentChange(applied.newText)
+                                                                        runCatching { textFocusRequester.requestFocus() }
+                                                                    }
+                                                                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                                                                verticalAlignment = Alignment.CenterVertically,
+                                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                            ) {
+                                                                Icon(
+                                                                    imageVector = Icons.Outlined.Description,
+                                                                    contentDescription = null,
+                                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                                    modifier = Modifier.size(16.dp)
+                                                                )
+                                                                Text(
+                                                                    text = candidate.title.ifBlank { "Untitled" },
+                                                                    style = MaterialTheme.typography.bodySmall,
+                                                                    maxLines = 1,
+                                                                    overflow = TextOverflow.Ellipsis
+                                                                )
+                                                            }
+                                                            if (idx < matchingWikiNotes.lastIndex || (!hasExactMatch && rawTypedTitle.isNotEmpty())) {
+                                                                HorizontalDivider(
+                                                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                                                                )
+                                                            }
+                                                        }
+                                                        if (!hasExactMatch && rawTypedTitle.isNotEmpty()) {
+                                                            Row(
+                                                                modifier = Modifier
+                                                                    .fillMaxWidth()
+                                                                    .clickable {
+                                                                        val applied = SlashCommandEngine.applyWikiLinkSelection(
+                                                                            text = draftFieldValue.text,
+                                                                            activeQuery = activeWikiQuery,
+                                                                            targetTitle = rawTypedTitle
+                                                                        )
+                                                                        draftFieldValue = TextFieldValue(
+                                                                            text = applied.newText,
+                                                                            selection = TextRange(applied.newCursorIndex)
+                                                                        )
+                                                                        onRawContentChange(applied.newText)
+                                                                        runCatching { textFocusRequester.requestFocus() }
+                                                                    }
+                                                                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                                                                verticalAlignment = Alignment.CenterVertically,
+                                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                            ) {
+                                                                Icon(
+                                                                    imageVector = Icons.Outlined.Description,
+                                                                    contentDescription = null,
+                                                                    tint = MaterialTheme.colorScheme.primary,
+                                                                    modifier = Modifier.size(16.dp)
+                                                                )
+                                                                Text(
+                                                                    text = "Insert [[$rawTypedTitle]]",
+                                                                    style = MaterialTheme.typography.bodySmall,
+                                                                    fontWeight = FontWeight.Medium,
+                                                                    color = MaterialTheme.colorScheme.primary,
+                                                                    maxLines = 1,
+                                                                    overflow = TextOverflow.Ellipsis
+                                                                )
+                                                            }
                                                         }
                                                     }
                                                 }

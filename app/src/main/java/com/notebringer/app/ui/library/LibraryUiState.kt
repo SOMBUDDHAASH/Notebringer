@@ -10,11 +10,16 @@ import com.notebringer.app.data.local.entity.NoteWithTags
 import com.notebringer.app.data.local.entity.TagEntity
 import com.notebringer.app.data.pdf.ExportProgress
 import com.notebringer.app.data.pdf.PdfImportProgress
+import com.notebringer.app.data.pkm.CollectionKanbanModel
+import com.notebringer.app.data.pkm.CollectionTableModel
+import com.notebringer.app.data.pkm.CollectionViewMapper
+import com.notebringer.app.data.pkm.CollectionViewType
 import com.notebringer.app.domain.model.BranchTreeNode
 import com.notebringer.app.domain.model.FolderTreeNode
 import com.notebringer.app.domain.model.LibraryFilter
 import com.notebringer.app.domain.model.NoteDateSection
 import com.notebringer.app.domain.model.NoteTreeNode
+import java.time.LocalDate
 
 data class LibraryPdfExportTarget(
     val noteId: String,
@@ -44,6 +49,12 @@ data class LibraryUiState(
     val expandedNoteIds: Set<String> = emptySet(),
     val activeBreadcrumb: List<FolderEntity> = emptyList(),
     val activeBranchBreadcrumb: List<NoteEntity> = emptyList(),
+    val existingDayNoteDates: Set<LocalDate> = emptySet(),
+    val activeCollectionParentNoteId: String? = null,
+    val collectionViewType: CollectionViewType = CollectionViewType.LIST,
+    val collectionKanbanGroupBy: String = CollectionViewMapper.DEFAULT_KANBAN_GROUP_BY,
+    val collectionTableModel: CollectionTableModel? = null,
+    val collectionKanbanModel: CollectionKanbanModel? = null,
     val allTags: List<TagEntity> = emptyList(),
     val notes: List<NoteWithTags> = emptyList(),
     val dateSections: List<NoteDateSection> = emptyList(),

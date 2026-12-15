@@ -14,6 +14,7 @@ import com.notebringer.app.data.backup.VaultFolderSyncExporter
 import com.notebringer.app.data.backup.VaultStorageBreakdown
 import com.notebringer.app.data.ink.BrushPresetStore
 import com.notebringer.app.data.ink.EditorPreferences
+import com.notebringer.app.data.local.entity.AttributeEntity
 import com.notebringer.app.data.local.entity.BlockPlacement
 import com.notebringer.app.data.local.entity.BranchEntity
 import com.notebringer.app.data.local.entity.ContentBlockEntity
@@ -36,6 +37,10 @@ import com.notebringer.app.data.pdf.PdfExportCoordinator
 import com.notebringer.app.data.pdf.PdfImportManager
 import com.notebringer.app.data.pdf.PdfImportProgress
 import com.notebringer.app.data.pdf.PdfImportResult
+import com.notebringer.app.data.pkm.CollectionViewMapper
+import com.notebringer.app.data.pkm.CollectionViewType
+import com.notebringer.app.data.pkm.DayNoteHierarchyPlanner
+import com.notebringer.app.data.pkm.DayNoteManager
 import com.notebringer.app.data.pkm.SavedSearchHelper
 import com.notebringer.app.data.repository.BranchRemovalOutcome
 import com.notebringer.app.data.repository.EditorRepository
@@ -71,6 +76,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.time.LocalDate
 import javax.inject.Inject
 
 @OptIn(FlowPreview::class, ExperimentalCoroutinesApi::class)
@@ -89,7 +95,8 @@ class LibraryViewModel @Inject constructor(
     private val noteLockManager: NoteLockManager,
     private val noteLockSessionStore: NoteLockSessionStore,
     private val vaultBackupManager: VaultBackupManager,
-    private val vaultFolderSyncExporter: VaultFolderSyncExporter
+    private val vaultFolderSyncExporter: VaultFolderSyncExporter,
+    private val dayNoteManager: DayNoteManager
 ) : ViewModel() {
 
     init {
@@ -147,11 +154,14 @@ class LibraryViewModel @Inject constructor(
         val legacyTree = NoteHierarchyTreeBuilder.buildTree(allNotes.filterNot { it.isFolder })
         val branchTree = BranchTreeBuilder.buildTree(allNotes, allBranches)
         val savedSearchIds = SavedSearchHelper.collectSavedSearchNoteIds(allAttributes)
+        val existingDayDates = DayNoteHierarchyPlanner.resolveExistingDayNoteDates(allNotes, allAttributes).keys
         HierarchyCombined(
             legacyTree = legacyTree,
             branchTree = branchTree,
             allNotes = allNotes,
             allBranches = allBranches,
+            allAttributes = allAttributes,
+            existingDayNoteDates = existingDayDates,
             savedSearchNoteIds = savedSearchIds,
             expandedNoteIds = expandedNoteIds
         )
@@ -234,6 +244,50 @@ class LibraryViewModel @Inject constructor(
             emptyList()
         }
 
+        val activeCollectionParentNoteId = when {
+            prefs.rawQuery.isNotBlank() -> null
+            prefs.filter is LibraryFilter.Branch -> prefs.filter.parentNoteId
+            prefs.filter is LibraryFilter.Folder &&
+                hierarchy.allNotes.any { it.id == prefs.filter.folderId } -> prefs.filter.folderId
+            else -> null
+        }
+        val collectionSettings = CollectionViewMapper.resolveParentCollectionSettings(
+            parentNoteId = activeCollectionParentNoteId,
+            allAttributes = hierarchy.allAttributes
+        )
+        val effectiveCollectionViewType = if (activeCollectionParentNoteId != null) {
+            collectionSettings.viewType
+        } else {
+            CollectionViewType.LIST
+        }
+        val collectionTableModel = if (
+            activeCollectionParentNoteId != null &&
+            effectiveCollectionViewType == CollectionViewType.TABLE
+        ) {
+            CollectionViewMapper.buildTableModel(
+                childNotes = notes,
+                allActiveNotes = hierarchy.allNotes,
+                allActiveBranches = hierarchy.allBranches,
+                allAttributes = hierarchy.allAttributes
+            )
+        } else {
+            null
+        }
+        val collectionKanbanModel = if (
+            activeCollectionParentNoteId != null &&
+            effectiveCollectionViewType == CollectionViewType.KANBAN
+        ) {
+            CollectionViewMapper.buildKanbanModel(
+                childNotes = notes,
+                groupByKey = collectionSettings.kanbanGroupBy,
+                allActiveNotes = hierarchy.allNotes,
+                allActiveBranches = hierarchy.allBranches,
+                allAttributes = hierarchy.allAttributes
+            )
+        } else {
+            null
+        }
+
         LibraryUiState(
             filter = prefs.filter,
             searchQuery = prefs.rawQuery,
@@ -254,6 +308,12 @@ class LibraryViewModel @Inject constructor(
             expandedNoteIds = hierarchy.expandedNoteIds,
             activeBreadcrumb = breadcrumb,
             activeBranchBreadcrumb = branchBreadcrumb,
+            existingDayNoteDates = hierarchy.existingDayNoteDates,
+            activeCollectionParentNoteId = activeCollectionParentNoteId,
+            collectionViewType = effectiveCollectionViewType,
+            collectionKanbanGroupBy = collectionSettings.kanbanGroupBy,
+            collectionTableModel = collectionTableModel,
+            collectionKanbanModel = collectionKanbanModel,
             allTags = tags,
             notes = notes,
             dateSections = dateSections,
@@ -971,6 +1031,79 @@ class LibraryViewModel @Inject constructor(
         }
     }
 
+    fun openTodayDayNote(onOpened: (String) -> Unit) {
+        viewModelScope.launch {
+            val note = dayNoteManager.openOrCreateTodayNote()
+            onOpened(note.id)
+        }
+    }
+
+    fun openDayNoteForDate(date: LocalDate, onOpened: (String) -> Unit) {
+        viewModelScope.launch {
+            val note = dayNoteManager.openOrCreateDayNote(date)
+            onOpened(note.id)
+        }
+    }
+
+    fun setCollectionViewType(viewType: CollectionViewType) {
+        val parentNoteId = uiState.value.activeCollectionParentNoteId ?: return
+        viewModelScope.launch {
+            tagRepository.upsertLabelAttribute(
+                noteId = parentNoteId,
+                rawName = CollectionViewMapper.VIEW_TYPE_LABEL,
+                rawValue = viewType.attrValue,
+                isInheritable = false
+            )
+        }
+    }
+
+    fun setCollectionKanbanGroupBy(attrKey: String) {
+        val parentNoteId = uiState.value.activeCollectionParentNoteId ?: return
+        val cleaned = attrKey.trim().removePrefix("#").ifEmpty { CollectionViewMapper.DEFAULT_KANBAN_GROUP_BY }
+        viewModelScope.launch {
+            tagRepository.upsertLabelAttribute(
+                noteId = parentNoteId,
+                rawName = CollectionViewMapper.KANBAN_GROUP_BY_LABEL,
+                rawValue = cleaned,
+                isInheritable = false
+            )
+        }
+    }
+
+    fun updateCollectionCellLabel(noteId: String, labelKey: String, rawValue: String) {
+        val cleanKey = labelKey.trim().removePrefix("#")
+        if (cleanKey.isEmpty()) return
+        val cleanValue = rawValue.trim()
+        viewModelScope.launch {
+            if (cleanValue.isEmpty()) {
+                tagRepository.deleteLabelByName(noteId, cleanKey)
+            } else {
+                tagRepository.upsertLabelAttribute(
+                    noteId = noteId,
+                    rawName = cleanKey,
+                    rawValue = cleanValue,
+                    isInheritable = false
+                )
+            }
+        }
+    }
+
+    fun moveCollectionKanbanCard(noteId: String, targetValue: String?) {
+        val groupKey = uiState.value.collectionKanbanGroupBy
+        viewModelScope.launch {
+            if (targetValue.isNullOrBlank()) {
+                tagRepository.deleteLabelByName(noteId, groupKey)
+            } else {
+                tagRepository.upsertLabelAttribute(
+                    noteId = noteId,
+                    rawName = groupKey,
+                    rawValue = targetValue,
+                    isInheritable = false
+                )
+            }
+        }
+    }
+
     private fun handleExportResult(result: ExportResult, successMessage: String) {
         when (result) {
             is ExportResult.Success -> {
@@ -1035,6 +1168,8 @@ class LibraryViewModel @Inject constructor(
         val branchTree: List<BranchTreeNode>,
         val allNotes: List<NoteEntity>,
         val allBranches: List<BranchEntity>,
+        val allAttributes: List<AttributeEntity>,
+        val existingDayNoteDates: Set<LocalDate>,
         val savedSearchNoteIds: Set<String>,
         val expandedNoteIds: Set<String>
     )

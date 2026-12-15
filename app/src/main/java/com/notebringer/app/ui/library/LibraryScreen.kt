@@ -35,6 +35,7 @@ import androidx.compose.material.icons.automirrored.outlined.Sort
 import androidx.compose.material.icons.automirrored.outlined.ViewList
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.BookmarkAdd
+import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
@@ -46,6 +47,7 @@ import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Today
 import androidx.compose.material.icons.rounded.Backup
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -92,9 +94,14 @@ import com.notebringer.app.data.local.entity.NoteEntity
 import com.notebringer.app.data.local.entity.NoteSortOption
 import com.notebringer.app.data.local.entity.NoteWithTags
 import com.notebringer.app.data.pdf.ExportPdfOptions
+import com.notebringer.app.data.pkm.CollectionViewType
 import com.notebringer.app.domain.model.LibraryFilter
 import com.notebringer.app.ui.backup.BackupSettingsSheet
 import com.notebringer.app.ui.components.BranchTargetPickerDialog
+import com.notebringer.app.ui.library.components.CalendarJumpDialog
+import com.notebringer.app.ui.library.components.CollectionKanbanBoard
+import com.notebringer.app.ui.library.components.CollectionTableView
+import com.notebringer.app.ui.library.components.CollectionViewSwitcherBar
 import com.notebringer.app.ui.library.components.CreateNoteDialog
 import com.notebringer.app.ui.library.components.CreateTagDialog
 import com.notebringer.app.ui.library.components.FolderEditorDialog
@@ -209,9 +216,11 @@ fun LibraryScreen(
     var taggingNoteId by remember { mutableStateOf<String?>(null) }
     var showCreateTagDialog by remember { mutableStateOf(false) }
     var showSaveSearchDialog by remember { mutableStateOf(false) }
+    var showCalendarJumpDialog by remember { mutableStateOf(false) }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val usePersistentSidebar = maxWidth >= 840.dp
+        val isCompactToolbar = maxWidth < 600.dp
 
         val sidebarContent: @Composable (Modifier) -> Unit = { sidebarModifier ->
             FolderSidebar(
@@ -272,14 +281,25 @@ fun LibraryScreen(
             LibraryMainPane(
                 uiState = uiState,
                 showMenuButton = showMenuButton,
+                isCompactToolbar = isCompactToolbar,
                 onOpenDrawer = { coroutineScope.launch { drawerState.open() } },
                 onOpenTrash = onOpenTrash,
+                onOpenTodayNote = {
+                    viewModel.openTodayDayNote { todayId ->
+                        onOpenNote(todayId, null)
+                    }
+                },
+                onOpenCalendarJump = { showCalendarJumpDialog = true },
                 onSearchQueryChange = viewModel::updateSearchQuery,
                 onSaveCurrentSearchClick = { showSaveSearchDialog = true },
                 onUpdateSavedSearchQuery = viewModel::updateSavedSearchQuery,
                 onSelectSort = viewModel::selectSortOption,
                 onToggleGridView = viewModel::toggleGridView,
                 onSelectFilter = viewModel::selectFilter,
+                onSelectCollectionViewType = viewModel::setCollectionViewType,
+                onSelectKanbanGroupBy = viewModel::setCollectionKanbanGroupBy,
+                onUpdateCollectionCellLabel = viewModel::updateCollectionCellLabel,
+                onMoveKanbanCard = viewModel::moveCollectionKanbanCard,
                 onCreateNoteClick = { showCreateNoteDialog = true },
                 onImportPdfClick = {
                     viewModel.markExternalActivityTransition()
@@ -587,6 +607,19 @@ fun LibraryScreen(
         )
     }
 
+    if (showCalendarJumpDialog) {
+        CalendarJumpDialog(
+            existingDayDates = uiState.existingDayNoteDates,
+            onSelectDate = { pickedDate ->
+                showCalendarJumpDialog = false
+                viewModel.openDayNoteForDate(pickedDate) { noteId ->
+                    onOpenNote(noteId, null)
+                }
+            },
+            onDismiss = { showCalendarJumpDialog = false }
+        )
+    }
+
     if (uiState.showBackupSheet) {
         BackupSettingsSheet(
             breakdown = uiState.vaultBreakdown,
@@ -651,14 +684,21 @@ fun LibraryScreen(
 private fun LibraryMainPane(
     uiState: LibraryUiState,
     showMenuButton: Boolean,
+    isCompactToolbar: Boolean,
     onOpenDrawer: () -> Unit,
     onOpenTrash: () -> Unit,
+    onOpenTodayNote: () -> Unit,
+    onOpenCalendarJump: () -> Unit,
     onSearchQueryChange: (String) -> Unit,
     onSaveCurrentSearchClick: () -> Unit,
     onUpdateSavedSearchQuery: (noteId: String, newQuery: String) -> Unit,
     onSelectSort: (NoteSortOption) -> Unit,
     onToggleGridView: () -> Unit,
     onSelectFilter: (LibraryFilter) -> Unit,
+    onSelectCollectionViewType: (CollectionViewType) -> Unit,
+    onSelectKanbanGroupBy: (String) -> Unit,
+    onUpdateCollectionCellLabel: (noteId: String, key: String, value: String) -> Unit,
+    onMoveKanbanCard: (noteId: String, targetValue: String?) -> Unit,
     onCreateNoteClick: () -> Unit,
     onImportPdfClick: () -> Unit,
     onScanDocumentClick: () -> Unit,
@@ -695,6 +735,20 @@ private fun LibraryMainPane(
                     }
                 },
                 actions = {
+                    IconButton(onClick = onOpenTodayNote) {
+                        Icon(
+                            imageVector = Icons.Outlined.Today,
+                            contentDescription = "Today's Day Note"
+                        )
+                    }
+                    if (!isCompactToolbar) {
+                        IconButton(onClick = onOpenCalendarJump) {
+                            Icon(
+                                imageVector = Icons.Outlined.CalendarMonth,
+                                contentDescription = "Calendar Jump"
+                            )
+                        }
+                    }
                     Box {
                         IconButton(onClick = { sortMenuExpanded = true }) {
                             Icon(Icons.AutoMirrored.Outlined.Sort, contentDescription = "Sort notes")
@@ -719,17 +773,19 @@ private fun LibraryMainPane(
                             }
                         }
                     }
-                    IconButton(onClick = onScanDocumentClick) {
-                        Icon(
-                            imageVector = Icons.Outlined.DocumentScanner,
-                            contentDescription = "Scan document"
-                        )
-                    }
-                    IconButton(onClick = onImportPdfClick) {
-                        Icon(
-                            imageVector = Icons.Outlined.PictureAsPdf,
-                            contentDescription = "Import PDF"
-                        )
+                    if (!isCompactToolbar) {
+                        IconButton(onClick = onScanDocumentClick) {
+                            Icon(
+                                imageVector = Icons.Outlined.DocumentScanner,
+                                contentDescription = "Scan document"
+                            )
+                        }
+                        IconButton(onClick = onImportPdfClick) {
+                            Icon(
+                                imageVector = Icons.Outlined.PictureAsPdf,
+                                contentDescription = "Import PDF"
+                            )
+                        }
                     }
                     IconButton(onClick = onToggleGridView) {
                         Icon(
@@ -752,6 +808,38 @@ private fun LibraryMainPane(
                             expanded = settingsMenuExpanded,
                             onDismissRequest = { settingsMenuExpanded = false }
                         ) {
+                            DropdownMenuItem(
+                                text = { Text("Calendar Jump") },
+                                leadingIcon = {
+                                    Icon(Icons.Outlined.CalendarMonth, contentDescription = null)
+                                },
+                                onClick = {
+                                    settingsMenuExpanded = false
+                                    onOpenCalendarJump()
+                                }
+                            )
+                            if (isCompactToolbar) {
+                                DropdownMenuItem(
+                                    text = { Text("Scan Document") },
+                                    leadingIcon = {
+                                        Icon(Icons.Outlined.DocumentScanner, contentDescription = null)
+                                    },
+                                    onClick = {
+                                        settingsMenuExpanded = false
+                                        onScanDocumentClick()
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Import PDF") },
+                                    leadingIcon = {
+                                        Icon(Icons.Outlined.PictureAsPdf, contentDescription = null)
+                                    },
+                                    onClick = {
+                                        settingsMenuExpanded = false
+                                        onImportPdfClick()
+                                    }
+                                )
+                            }
                             DropdownMenuItem(
                                 text = { Text("Backup & Sync") },
                                 leadingIcon = {
@@ -916,6 +1004,17 @@ private fun LibraryMainPane(
                 modifier = Modifier.padding(vertical = 4.dp)
             )
 
+            if (uiState.activeCollectionParentNoteId != null && uiState.searchQuery.isBlank()) {
+                CollectionViewSwitcherBar(
+                    viewType = uiState.collectionViewType,
+                    kanbanGroupBy = uiState.collectionKanbanGroupBy,
+                    availableGroupKeys = uiState.collectionKanbanModel?.availableGroupKeys
+                        ?: listOf(uiState.collectionKanbanGroupBy),
+                    onSelectViewType = onSelectCollectionViewType,
+                    onSelectKanbanGroupBy = onSelectKanbanGroupBy
+                )
+            }
+
             val renderNoteItem: @Composable (NoteWithTags, Boolean) -> Unit = { item, gridMode ->
                 val isSavedSearch = item.note.id in uiState.savedSearchNoteIds
                 NoteCard(
@@ -944,7 +1043,31 @@ private fun LibraryMainPane(
                 )
             }
 
-            if (uiState.notes.isEmpty() && !uiState.isLoading) {
+            if (
+                uiState.activeCollectionParentNoteId != null &&
+                uiState.searchQuery.isBlank() &&
+                uiState.collectionViewType == CollectionViewType.TABLE &&
+                uiState.collectionTableModel != null
+            ) {
+                CollectionTableView(
+                    model = uiState.collectionTableModel,
+                    onOpenNote = onOpenNote,
+                    onUpdateCellLabel = onUpdateCollectionCellLabel,
+                    modifier = Modifier.weight(1f)
+                )
+            } else if (
+                uiState.activeCollectionParentNoteId != null &&
+                uiState.searchQuery.isBlank() &&
+                uiState.collectionViewType == CollectionViewType.KANBAN &&
+                uiState.collectionKanbanModel != null
+            ) {
+                CollectionKanbanBoard(
+                    model = uiState.collectionKanbanModel,
+                    onOpenNote = onOpenNote,
+                    onMoveCard = onMoveKanbanCard,
+                    modifier = Modifier.weight(1f)
+                )
+            } else if (uiState.notes.isEmpty() && !uiState.isLoading) {
                 EmptyLibraryPlaceholder(
                     isSearching = uiState.searchQuery.isNotBlank() || uiState.filter is LibraryFilter.SavedSearch,
                     modifier = Modifier.weight(1f)

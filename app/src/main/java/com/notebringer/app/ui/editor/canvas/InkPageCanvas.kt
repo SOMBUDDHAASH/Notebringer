@@ -82,6 +82,7 @@ import com.notebringer.app.data.ink.StylusButtonAction
 import com.notebringer.app.data.local.entity.BlockPlacement
 import com.notebringer.app.data.local.entity.ContentBlockEntity
 import com.notebringer.app.data.local.entity.ContentBlockType
+import com.notebringer.app.data.local.entity.NoteEntity
 import com.notebringer.app.data.local.entity.PageEntity
 import com.notebringer.app.data.local.entity.PageMode
 import com.notebringer.app.data.local.entity.PaperTemplate
@@ -117,6 +118,8 @@ fun InkPageCanvas(
     onSmartLinkError: (String) -> Unit = {},
     pendingBlockTextReplacement: PendingBlockTextReplacement? = null,
     onConsumePendingTextReplacement: (String) -> Unit = {},
+    currentNoteId: String = "",
+    availableWikiLinkNotes: List<NoteEntity> = emptyList(),
     onOpenWikiLink: (String) -> Unit = {},
     onRequestSlashLinkPicker: (pageId: String, blockId: String, query: ActiveSlashQuery) -> Unit = { _, _, _ -> },
     lassoPageId: String? = null,
@@ -888,6 +891,8 @@ fun InkPageCanvas(
                         onSmartLinkError = onSmartLinkError,
                         pendingBlockTextReplacement = pendingBlockTextReplacement,
                         onConsumePendingTextReplacement = onConsumePendingTextReplacement,
+                        currentNoteId = currentNoteId,
+                        availableWikiLinkNotes = availableWikiLinkNotes,
                         onOpenWikiLink = onOpenWikiLink,
                         onRequestSlashLinkPicker = onRequestSlashLinkPicker,
                         blockRootBounds = blockRootBounds,
@@ -1086,6 +1091,8 @@ private fun PageLayerBox(
     onSmartLinkError: (String) -> Unit,
     pendingBlockTextReplacement: PendingBlockTextReplacement?,
     onConsumePendingTextReplacement: (String) -> Unit,
+    currentNoteId: String,
+    availableWikiLinkNotes: List<NoteEntity>,
     onOpenWikiLink: (String) -> Unit,
     onRequestSlashLinkPicker: (pageId: String, blockId: String, query: ActiveSlashQuery) -> Unit,
     blockRootBounds: MutableMap<String, Rect>,
@@ -1228,6 +1235,8 @@ private fun PageLayerBox(
                             onSmartLinkError = onSmartLinkError,
                             pendingBlockTextReplacement = pendingBlockTextReplacement,
                             onConsumePendingTextReplacement = onConsumePendingTextReplacement,
+                            currentNoteId = currentNoteId,
+                            availableWikiLinkNotes = availableWikiLinkNotes,
                             onOpenWikiLink = onOpenWikiLink,
                             onRequestSlashLinkPicker = onRequestSlashLinkPicker,
                             blockRootBounds = blockRootBounds,
@@ -1262,6 +1271,8 @@ private fun PageLayerBox(
                             onSmartLinkError = onSmartLinkError,
                             pendingBlockTextReplacement = pendingBlockTextReplacement,
                             onConsumePendingTextReplacement = onConsumePendingTextReplacement,
+                            currentNoteId = currentNoteId,
+                            availableWikiLinkNotes = availableWikiLinkNotes,
                             onOpenWikiLink = onOpenWikiLink,
                             onRequestSlashLinkPicker = onRequestSlashLinkPicker,
                             blockRootBounds = blockRootBounds,
@@ -1386,6 +1397,8 @@ private fun PageBlockItem(
     onSmartLinkError: (String) -> Unit,
     pendingBlockTextReplacement: PendingBlockTextReplacement?,
     onConsumePendingTextReplacement: (String) -> Unit,
+    currentNoteId: String,
+    availableWikiLinkNotes: List<NoteEntity>,
     onOpenWikiLink: (String) -> Unit,
     onRequestSlashLinkPicker: (pageId: String, blockId: String, query: ActiveSlashQuery) -> Unit,
     blockRootBounds: MutableMap<String, Rect>,
@@ -1420,6 +1433,8 @@ private fun PageBlockItem(
         onSmartLinkError = onSmartLinkError,
         pendingTextReplacement = pendingBlockTextReplacement?.takeIf { it.blockId == block.id },
         onConsumePendingTextReplacement = { onConsumePendingTextReplacement(block.id) },
+        currentNoteId = currentNoteId,
+        availableWikiLinkNotes = availableWikiLinkNotes,
         onOpenWikiLink = onOpenWikiLink,
         onRequestSlashLinkPicker = { query -> onRequestSlashLinkPicker(metric.page.id, block.id, query) },
         onSelect = { onSelectBlock(block.id) },

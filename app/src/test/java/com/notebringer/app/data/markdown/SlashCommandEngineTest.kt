@@ -1,5 +1,6 @@
 package com.notebringer.app.data.markdown
 
+import com.notebringer.app.data.local.entity.NoteEntity
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -135,5 +136,61 @@ class SlashCommandEngineTest {
         )
         assertEquals("[[]]", linkEmptyTarget.newText)
         assertEquals(2, linkEmptyTarget.newCursorIndex)
+    }
+
+    @Test
+    fun `detectActiveWikiLinkQuery filters candidates cleanly and replaces token preserving cursor`() {
+        val openAtStart = SlashCommandEngine.detectActiveWikiLinkQuery("[[Fourier", cursorIndex = 9)
+        assertNotNull(openAtStart)
+        assertEquals(0, openAtStart!!.startIndex)
+        assertEquals(9, openAtStart.endIndex)
+        assertEquals("Fourier", openAtStart.query)
+
+        val openInlineEmpty = SlashCommandEngine.detectActiveWikiLinkQuery("See [[", cursorIndex = 6)
+        assertNotNull(openInlineEmpty)
+        assertEquals(4, openInlineEmpty!!.startIndex)
+        assertEquals("", openInlineEmpty.query)
+
+        // Single bracket, completed link, or newline must not trigger wiki-link autocomplete
+        assertNull(SlashCommandEngine.detectActiveWikiLinkQuery("[link", cursorIndex = 5))
+        assertNull(SlashCommandEngine.detectActiveWikiLinkQuery("[[Done]] next", cursorIndex = 13))
+        assertNull(SlashCommandEngine.detectActiveWikiLinkQuery("[[\nFourier", cursorIndex = 10))
+
+        val candidates = listOf(
+            NoteEntity(id = "n_cur", title = "Current Signal Note"),
+            NoteEntity(id = "n_locked", title = "Signal Secret", isLocked = true),
+            NoteEntity(id = "n_trashed", title = "Signal Trash", isTrashed = true),
+            NoteEntity(id = "f_dir", title = "Signal Folder", isFolder = true),
+            NoteEntity(id = "n_sig", title = "Signal Processing"),
+            NoteEntity(id = "n_dsp", title = "Digital Signals")
+        )
+        val filtered = SlashCommandEngine.filterWikiLinkCandidates(
+            notes = candidates,
+            currentNoteId = "n_cur",
+            query = "sig"
+        )
+        assertEquals(listOf("n_sig", "n_dsp"), filtered.map { it.id })
+
+        // Replacing `[[sig` inside plain prose
+        val inlineText = "Review [[sig tomorrow"
+        val inlineQuery = SlashCommandEngine.detectActiveWikiLinkQuery(inlineText, cursorIndex = 12)!!
+        val inlineReplaced = SlashCommandEngine.applyWikiLinkSelection(
+            text = inlineText,
+            activeQuery = inlineQuery,
+            targetTitle = "Signal Processing"
+        )
+        assertEquals("Review [[Signal Processing]] tomorrow", inlineReplaced.newText)
+        assertEquals("Review [[Signal Processing]]".length, inlineReplaced.newCursorIndex)
+
+        // Replacing `[[sig]]` when closing brackets already exist after cursor
+        val autoClosedText = "Review [[sig]]!"
+        val autoClosedQuery = SlashCommandEngine.detectActiveWikiLinkQuery(autoClosedText, cursorIndex = 12)!!
+        val autoClosedReplaced = SlashCommandEngine.applyWikiLinkSelection(
+            text = autoClosedText,
+            activeQuery = autoClosedQuery,
+            targetTitle = "Digital Signals"
+        )
+        assertEquals("Review [[Digital Signals]]!", autoClosedReplaced.newText)
+        assertEquals("Review [[Digital Signals]]".length, autoClosedReplaced.newCursorIndex)
     }
 }

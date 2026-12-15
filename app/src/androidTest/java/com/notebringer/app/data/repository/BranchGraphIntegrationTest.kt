@@ -14,6 +14,7 @@ import com.notebringer.app.data.local.entity.ContentBlockEntity
 import com.notebringer.app.data.local.entity.ContentBlockType
 import com.notebringer.app.data.local.storage.VaultStorageManager
 import com.notebringer.app.data.pdf.PdfBackgroundRenderer
+import com.notebringer.app.data.pkm.DayNoteManager
 import com.notebringer.app.domain.model.LibraryFilter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -28,6 +29,7 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
+import java.time.LocalDate
 
 @RunWith(AndroidJUnit4::class)
 class BranchGraphIntegrationTest {
@@ -185,5 +187,38 @@ class BranchGraphIntegrationTest {
         assertEquals("Draft v1", database.noteDao().getById(note.id)!!.title)
         assertTrue(database.noteDao().getById(note.id)!!.plainTextCache.contains("Target Topic"))
         assertEquals(listOf(note.id), database.noteLinkDao().observeBacklinks(target.id).first().map { it.id })
+    }
+
+    @Test
+    fun dayNoteManagerCreatesJournalYearMonthDayHierarchyIdempotently() = runTest {
+        val dayNoteManager = DayNoteManager(
+            database = database,
+            noteDao = database.noteDao(),
+            folderDao = database.folderDao(),
+            pageDao = database.pageDao(),
+            strokeLayerDao = database.strokeLayerDao(),
+            branchDao = database.branchDao(),
+            attributeDao = database.attributeDao(),
+            tagsCacheSyncHelper = tagsCacheSyncHelper,
+            vaultStorageManager = storageManager,
+            vaultMutationCoordinator = coordinator
+        )
+
+        val date1 = LocalDate.of(2026, 12, 15)
+        val firstCall = dayNoteManager.openOrCreateDayNote(date1)
+        val secondCall = dayNoteManager.openOrCreateDayNote(date1)
+        assertEquals(firstCall.id, secondCall.id)
+        assertEquals("2026-12-15", firstCall.title)
+
+        val date2 = LocalDate.of(2026, 12, 16)
+        val nextDay = dayNoteManager.openOrCreateDayNote(date2)
+        assertEquals("2026-12-16", nextDay.title)
+
+        val activeNotes = database.noteDao().getAllActiveNotes()
+        assertEquals(1, activeNotes.count { it.title == "Journal" })
+        assertEquals(1, activeNotes.count { it.title == "2026" })
+        assertEquals(1, activeNotes.count { it.title == "12" })
+        assertEquals(1, activeNotes.count { it.title == "2026-12-15" })
+        assertEquals(1, activeNotes.count { it.title == "2026-12-16" })
     }
 }
