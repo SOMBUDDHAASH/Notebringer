@@ -8,9 +8,11 @@ import android.provider.OpenableColumns
 import androidx.room.withTransaction
 import com.notebringer.app.data.ink.ThumbnailGenerator
 import com.notebringer.app.data.local.NotebringerDatabase
+import com.notebringer.app.data.local.dao.BranchDao
 import com.notebringer.app.data.local.dao.NoteDao
 import com.notebringer.app.data.local.dao.PageDao
 import com.notebringer.app.data.local.dao.StrokeLayerDao
+import com.notebringer.app.data.local.entity.BranchEntity
 import com.notebringer.app.data.local.entity.NoteEntity
 import com.notebringer.app.data.local.entity.PageEntity
 import com.notebringer.app.data.local.entity.PageMode
@@ -53,6 +55,7 @@ class PdfImportManager @Inject constructor(
     private val noteDao: NoteDao,
     private val pageDao: PageDao,
     private val strokeLayerDao: StrokeLayerDao,
+    private val branchDao: BranchDao,
     private val vaultStorageManager: VaultStorageManager,
     private val pdfBackgroundRenderer: PdfBackgroundRenderer,
     private val thumbnailGenerator: ThumbnailGenerator
@@ -160,6 +163,21 @@ class PdfImportManager @Inject constructor(
                 noteDao.upsert(note)
                 pages.forEach { pageDao.upsert(it) }
                 layers.forEach { strokeLayerDao.upsert(it) }
+                val branchPos = if (folderId == null) {
+                    branchDao.nextRootPosition()
+                } else {
+                    branchDao.nextChildPosition(folderId)
+                }
+                branchDao.upsert(
+                    BranchEntity(
+                        branchId = newVaultId(),
+                        noteId = noteId,
+                        parentNoteId = folderId,
+                        notePosition = branchPos,
+                        createdAt = now,
+                        updatedAt = now
+                    )
+                )
             }
 
             PdfImportResult.Success(note)

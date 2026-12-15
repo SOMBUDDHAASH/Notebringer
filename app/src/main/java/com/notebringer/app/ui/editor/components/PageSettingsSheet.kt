@@ -44,13 +44,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.notebringer.app.data.ink.StylusButtonAction
-import com.notebringer.app.data.local.entity.NoteAttributeEntity
-import com.notebringer.app.data.local.entity.NoteEntity
 import com.notebringer.app.data.local.entity.PageEntity
 import com.notebringer.app.data.local.entity.PageMode
 import com.notebringer.app.data.local.entity.PageSize
 import com.notebringer.app.data.local.entity.PaperTemplate
 import com.notebringer.app.data.local.entity.PaperTheme
+import com.notebringer.app.data.pkm.ResolvedBacklink
+import com.notebringer.app.data.pkm.ResolvedNoteAttributes
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -67,10 +67,11 @@ fun PageSettingsSheet(
     smartLinksEnabled: Boolean = true,
     stylusButtonAction: StylusButtonAction = StylusButtonAction.HOLD_TO_ERASE,
     activePage: PageEntity?,
-    attributes: List<NoteAttributeEntity> = emptyList(),
-    backlinks: List<NoteEntity> = emptyList(),
+    resolvedAttributes: ResolvedNoteAttributes? = null,
+    backlinks: List<ResolvedBacklink> = emptyList(),
     onUpsertAttribute: (key: String, value: String) -> Unit = { _, _ -> },
     onDeleteAttribute: (attributeId: String) -> Unit = {},
+    onOpenAttributesSheet: () -> Unit = {},
     onOpenBacklinkNote: (noteId: String) -> Unit = {},
     onTogglePageMode: () -> Unit,
     onUpdateDefaults: (PageSize, PaperTemplate, PaperTheme) -> Unit,
@@ -280,24 +281,39 @@ fun PageSettingsSheet(
             Spacer(modifier = Modifier.height(6.dp))
             HorizontalDivider()
 
-            // Custom Note Attributes (#key=value metadata indexed in FTS4 tags_cache)
+            // Attributes (#label & ~relation) & Backlinks summary
             var attrKey by remember { mutableStateOf("") }
             var attrValue by remember { mutableStateOf("") }
-            Text("Custom Note Attributes", style = MaterialTheme.typography.titleMedium)
-            if (attributes.isNotEmpty()) {
+            val ownedLabels = resolvedAttributes?.ownedLabels.orEmpty()
+            val inheritedCount = resolvedAttributes?.inherited?.size ?: 0
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Note Attributes & Relations", style = MaterialTheme.typography.titleMedium)
+                TextButton(onClick = onOpenAttributesSheet) {
+                    Text("Full Editor ($inheritedCount inherited)")
+                }
+            }
+            if (ownedLabels.isNotEmpty()) {
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    attributes.forEach { attr ->
+                    ownedLabels.forEach { attr ->
                         InputChip(
-                            selected = false,
-                            onClick = {},
-                            label = { Text("${attr.attrKey} = ${attr.attrValue}") },
+                            selected = attr.isInheritable,
+                            onClick = onOpenAttributesSheet,
+                            label = {
+                                Text(
+                                    if (attr.value.isNotBlank()) "#${attr.name} = ${attr.value}" else "#${attr.name}"
+                                )
+                            },
                             trailingIcon = {
                                 Icon(
                                     imageVector = Icons.Outlined.Close,
-                                    contentDescription = "Remove ${attr.attrKey}",
+                                    contentDescription = "Remove ${attr.name}",
                                     modifier = Modifier
                                         .size(16.dp)
                                         .clickable { onDeleteAttribute(attr.id) }
@@ -308,7 +324,7 @@ fun PageSettingsSheet(
                 }
             } else {
                 Text(
-                    text = "Add key-value properties (e.g. course = DSP, exam = Midsem) for instant search.",
+                    text = "Add #labels (e.g. course = DSP) or open Full Editor for ~relations & inheritance.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -321,7 +337,7 @@ fun PageSettingsSheet(
                 OutlinedTextField(
                     value = attrKey,
                     onValueChange = { attrKey = it },
-                    label = { Text("Key") },
+                    label = { Text("Label #name") },
                     singleLine = true,
                     modifier = Modifier.weight(1f)
                 )
@@ -346,7 +362,7 @@ fun PageSettingsSheet(
 
             HorizontalDivider()
 
-            // Collapsible Backlinks section
+            // Collapsible Backlinks section (~relations & [[Wiki Links]])
             var backlinksExpanded by remember { mutableStateOf(backlinks.isNotEmpty()) }
             Row(
                 modifier = Modifier
@@ -371,13 +387,14 @@ fun PageSettingsSheet(
             if (backlinksExpanded) {
                 if (backlinks.isEmpty()) {
                     Text(
-                        text = "No notes link here yet. Reference this note with [[Title]] in another note.",
+                        text = "No notes reference this note yet via [[Title]] or ~relation.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 } else {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        backlinks.forEach { srcNote ->
+                        backlinks.forEach { linkItem ->
+                            val srcNote = linkItem.sourceNote
                             Surface(
                                 shape = MaterialTheme.shapes.small,
                                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -396,14 +413,26 @@ fun PageSettingsSheet(
                                         modifier = Modifier.size(18.dp),
                                         tint = MaterialTheme.colorScheme.primary
                                     )
-                                    Text(
-                                        text = srcNote.title.ifBlank { "Untitled Note" },
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = FontWeight.Medium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f)
-                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = srcNote.title.ifBlank { "Untitled Note" },
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        val via = buildList {
+                                            if (linkItem.viaWikiLink) add("[[Wiki]]")
+                                            linkItem.relationNames.forEach { add("~$it") }
+                                        }.joinToString(" • ")
+                                        if (via.isNotEmpty()) {
+                                            Text(
+                                                text = via,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
+                                    }
                                     TextButton(onClick = { onOpenBacklinkNote(srcNote.id) }) {
                                         Text("Open")
                                     }

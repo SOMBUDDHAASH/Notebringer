@@ -80,6 +80,7 @@ import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.notebringer.app.data.local.entity.BranchEntity
 import com.notebringer.app.data.local.entity.FolderEntity
 import com.notebringer.app.data.local.entity.NoteEntity
 import com.notebringer.app.data.local.entity.NoteSortOption
@@ -87,6 +88,7 @@ import com.notebringer.app.data.local.entity.NoteWithTags
 import com.notebringer.app.data.pdf.ExportPdfOptions
 import com.notebringer.app.domain.model.LibraryFilter
 import com.notebringer.app.ui.backup.BackupSettingsSheet
+import com.notebringer.app.ui.components.BranchTargetPickerDialog
 import com.notebringer.app.ui.library.components.CreateNoteDialog
 import com.notebringer.app.ui.library.components.CreateTagDialog
 import com.notebringer.app.ui.library.components.FolderEditorDialog
@@ -103,7 +105,7 @@ import java.time.LocalDate
 
 @Composable
 fun LibraryScreen(
-    onOpenNote: (String) -> Unit,
+    onOpenNote: (String, String?) -> Unit,
     onOpenTrash: () -> Unit,
     viewModel: LibraryViewModel = hiltViewModel()
 ) {
@@ -126,7 +128,7 @@ fun LibraryScreen(
     ) { uri ->
         if (uri != null) {
             viewModel.importPdf(uri) { importedNote ->
-                onOpenNote(importedNote.id)
+                onOpenNote(importedNote.id, null)
             }
         }
     }
@@ -135,7 +137,7 @@ fun LibraryScreen(
         contract = ActivityResultContracts.StartIntentSenderForResult()
     ) { result ->
         viewModel.handleDocumentScanResult(result.resultCode, result.data) { importedNote ->
-            onOpenNote(importedNote.id)
+            onOpenNote(importedNote.id, null)
         }
     }
 
@@ -195,6 +197,9 @@ fun LibraryScreen(
     var movingFolder by remember { mutableStateOf<FolderEntity?>(null) }
     var renamingNote by remember { mutableStateOf<NoteWithTags?>(null) }
     var movingNote by remember { mutableStateOf<NoteWithTags?>(null) }
+    var cloningNote by remember { mutableStateOf<NoteEntity?>(null) }
+    var movingBranch by remember { mutableStateOf<BranchEntity?>(null) }
+    var renamingTreeNote by remember { mutableStateOf<NoteEntity?>(null) }
     var taggingNoteId by remember { mutableStateOf<String?>(null) }
     var showCreateTagDialog by remember { mutableStateOf(false) }
 
@@ -206,6 +211,8 @@ fun LibraryScreen(
                 activeFilter = uiState.filter,
                 folderTree = uiState.folderTree,
                 expandedFolderIds = uiState.expandedFolderIds,
+                flatFolders = uiState.flatFolders,
+                branchTree = uiState.branchTree,
                 noteHierarchyTree = uiState.noteHierarchyTree,
                 expandedNoteIds = uiState.expandedNoteIds,
                 trashCount = uiState.trashCount,
@@ -216,18 +223,25 @@ fun LibraryScreen(
                     }
                 },
                 onToggleFolderExpanded = viewModel::toggleFolderExpanded,
+                onToggleBranchExpanded = viewModel::toggleBranchExpanded,
                 onToggleNoteExpanded = viewModel::toggleNoteTreeExpanded,
-                onOpenNoteFromTree = { noteId ->
+                onOpenNoteFromTree = { noteId, branchId ->
                     if (!usePersistentSidebar) {
                         coroutineScope.launch { drawerState.close() }
                     }
-                    onOpenNote(noteId)
+                    onOpenNote(noteId, branchId)
                 },
                 onCreateSubNoteFromTree = { parentNote ->
                     if (!usePersistentSidebar) {
                         coroutineScope.launch { drawerState.close() }
                     }
                     createSubNoteParent = parentNote
+                },
+                onCloneNoteFromTree = { noteToClone -> cloningNote = noteToClone },
+                onMoveBranchFromTree = { branchToMove -> movingBranch = branchToMove },
+                onRenameNoteFromTree = { noteToRename -> renamingTreeNote = noteToRename },
+                onRemoveBranchOrTrashFromTree = { node ->
+                    viewModel.removeBranchOrTrashNote(node.branch.branchId)
                 },
                 onCreateFolder = { parentId ->
                     createFolderParentId = parentId
@@ -271,7 +285,7 @@ fun LibraryScreen(
                 onToggleSmartLinks = viewModel::toggleSmartLinksSetting,
                 onOpenBackupClick = viewModel::openBackupSheet,
                 onCreateTagClick = { showCreateTagDialog = true },
-                onOpenNote = onOpenNote,
+                onOpenNote = { noteId -> onOpenNote(noteId, null) },
                 onRenameNote = { renamingNote = it },
                 onTogglePin = { viewModel.togglePinned(it.note.id, it.note.isPinned) },
                 onToggleFavorite = { viewModel.toggleFavorite(it.note.id, it.note.isFavorite) },
@@ -286,6 +300,7 @@ fun LibraryScreen(
                     }
                 },
                 onCreateSubNote = { item -> createSubNoteParent = item.note },
+                onCloneNote = { item -> cloningNote = item.note },
                 onMoveNote = { movingNote = it },
                 onManageNoteTags = { taggingNoteId = it.note.id },
                 onExportNote = { item -> viewModel.requestExportPdf(item.note.id, systemDark) },
@@ -343,7 +358,7 @@ fun LibraryScreen(
                     paperTheme = theme,
                     parentNoteId = subNoteParent?.id
                 ) { created ->
-                    onOpenNote(created.id)
+                    onOpenNote(created.id, null)
                 }
             }
         )
@@ -411,6 +426,51 @@ fun LibraryScreen(
             onSelectFolder = { targetFolderId ->
                 movingNote = null
                 viewModel.moveNoteToFolder(item.note.id, targetFolderId)
+            }
+        )
+    }
+
+    cloningNote?.let { note ->
+        BranchTargetPickerDialog(
+            title = "Clone \"${note.title}\" To...",
+            sourceNoteId = note.id,
+            allNotes = uiState.allActiveHierarchyNotes,
+            allBranches = uiState.allActiveBranches,
+            allowRootSelection = true,
+            allowPrefixInput = true,
+            onSelectTarget = { targetParentId, prefix ->
+                cloningNote = null
+                viewModel.cloneNoteToParent(note.id, targetParentId, prefix)
+            },
+            onDismiss = { cloningNote = null }
+        )
+    }
+
+    movingBranch?.let { branch ->
+        BranchTargetPickerDialog(
+            title = "Move Branch To...",
+            sourceNoteId = branch.noteId,
+            allNotes = uiState.allActiveHierarchyNotes,
+            allBranches = uiState.allActiveBranches,
+            allowRootSelection = true,
+            allowPrefixInput = false,
+            onSelectTarget = { targetParentId, _ ->
+                movingBranch = null
+                viewModel.moveBranch(branch.branchId, targetParentId)
+            },
+            onDismiss = { movingBranch = null }
+        )
+    }
+
+    renamingTreeNote?.let { note ->
+        RenameDialog(
+            title = if (note.isFolder) "Rename Folder" else "Rename Note",
+            label = "Title",
+            initialValue = note.title,
+            onDismiss = { renamingTreeNote = null },
+            onConfirm = { newTitle ->
+                renamingTreeNote = null
+                viewModel.renameNote(note.id, newTitle)
             }
         )
     }
@@ -581,6 +641,7 @@ private fun LibraryMainPane(
     onToggleFavorite: (NoteWithTags) -> Unit,
     onToggleLock: (NoteWithTags) -> Unit,
     onCreateSubNote: (NoteWithTags) -> Unit,
+    onCloneNote: (NoteWithTags) -> Unit,
     onMoveNote: (NoteWithTags) -> Unit,
     onManageNoteTags: (NoteWithTags) -> Unit,
     onExportNote: (NoteWithTags) -> Unit,
@@ -718,7 +779,41 @@ private fun LibraryMainPane(
                     .padding(horizontal = 16.dp, vertical = 6.dp)
             )
 
-            if (uiState.activeBreadcrumb.size > 1) {
+            if (uiState.filter is LibraryFilter.Branch && uiState.activeBranchBreadcrumb.isNotEmpty()) {
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    item(key = "branch_root") {
+                        Text(
+                            text = "Root /",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.clickable {
+                                onSelectFilter(LibraryFilter.AllNotes)
+                            }
+                        )
+                    }
+                    items(uiState.activeBranchBreadcrumb, key = { it.id }) { seg ->
+                        Text(
+                            text = "${seg.title.ifBlank { "Untitled" }} /",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.clickable {
+                                onSelectFilter(LibraryFilter.Branch(seg.id))
+                            }
+                        )
+                    }
+                    item(key = "open_container_note") {
+                        TextButton(
+                            onClick = { onOpenNote(uiState.filter.parentNoteId) }
+                        ) {
+                            Text("Open Note")
+                        }
+                    }
+                }
+            } else if (uiState.activeBreadcrumb.size > 1) {
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -770,12 +865,14 @@ private fun LibraryMainPane(
                                 NoteCard(
                                     item = item,
                                     isGridView = true,
+                                    cloneCount = uiState.cloneCountByNoteId[item.note.id] ?: 1,
                                     onOpen = { onOpenNote(item.note.id) },
                                     onRename = { onRenameNote(item) },
                                     onTogglePin = { onTogglePin(item) },
                                     onToggleFavorite = { onToggleFavorite(item) },
                                     onToggleLock = { onToggleLock(item) },
                                     onCreateSubNote = { onCreateSubNote(item) },
+                                    onCloneNote = { onCloneNote(item) },
                                     onMoveToFolder = { onMoveNote(item) },
                                     onManageTags = { onManageNoteTags(item) },
                                     onExportToPdf = { onExportNote(item) },
@@ -788,12 +885,14 @@ private fun LibraryMainPane(
                             NoteCard(
                                 item = item,
                                 isGridView = true,
+                                cloneCount = uiState.cloneCountByNoteId[item.note.id] ?: 1,
                                 onOpen = { onOpenNote(item.note.id) },
                                 onRename = { onRenameNote(item) },
                                 onTogglePin = { onTogglePin(item) },
                                 onToggleFavorite = { onToggleFavorite(item) },
                                 onToggleLock = { onToggleLock(item) },
                                 onCreateSubNote = { onCreateSubNote(item) },
+                                onCloneNote = { onCloneNote(item) },
                                 onMoveToFolder = { onMoveNote(item) },
                                 onManageTags = { onManageNoteTags(item) },
                                 onExportToPdf = { onExportNote(item) },
@@ -817,12 +916,14 @@ private fun LibraryMainPane(
                                 NoteCard(
                                     item = item,
                                     isGridView = false,
+                                    cloneCount = uiState.cloneCountByNoteId[item.note.id] ?: 1,
                                     onOpen = { onOpenNote(item.note.id) },
                                     onRename = { onRenameNote(item) },
                                     onTogglePin = { onTogglePin(item) },
                                     onToggleFavorite = { onToggleFavorite(item) },
                                     onToggleLock = { onToggleLock(item) },
                                     onCreateSubNote = { onCreateSubNote(item) },
+                                    onCloneNote = { onCloneNote(item) },
                                     onMoveToFolder = { onMoveNote(item) },
                                     onManageTags = { onManageNoteTags(item) },
                                     onExportToPdf = { onExportNote(item) },
@@ -835,12 +936,14 @@ private fun LibraryMainPane(
                             NoteCard(
                                 item = item,
                                 isGridView = false,
+                                cloneCount = uiState.cloneCountByNoteId[item.note.id] ?: 1,
                                 onOpen = { onOpenNote(item.note.id) },
                                 onRename = { onRenameNote(item) },
                                 onTogglePin = { onTogglePin(item) },
                                 onToggleFavorite = { onToggleFavorite(item) },
                                 onToggleLock = { onToggleLock(item) },
                                 onCreateSubNote = { onCreateSubNote(item) },
+                                onCloneNote = { onCloneNote(item) },
                                 onMoveToFolder = { onMoveNote(item) },
                                 onManageTags = { onManageNoteTags(item) },
                                 onExportToPdf = { onExportNote(item) },

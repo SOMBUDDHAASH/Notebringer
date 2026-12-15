@@ -3,10 +3,11 @@ package com.notebringer.app.data.pkm
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.notebringer.app.data.backup.VaultBackupManifest
 import com.notebringer.app.data.local.NotebringerMigrations
+import com.notebringer.app.data.local.entity.AttributeEntity
+import com.notebringer.app.data.local.entity.AttributeType
 import com.notebringer.app.data.local.entity.BlockPlacement
 import com.notebringer.app.data.local.entity.ContentBlockEntity
 import com.notebringer.app.data.local.entity.ContentBlockType
-import com.notebringer.app.data.local.entity.NoteAttributeEntity
 import com.notebringer.app.data.local.entity.NoteEntity
 import com.notebringer.app.data.local.entity.NoteRevisionEntity
 import com.notebringer.app.data.local.util.TagsCacheBuilder
@@ -179,11 +180,12 @@ class PkmFeaturesTest {
     }
 
     @Test
-    fun `tags cache builder merges tag names and key value attributes cleanly`() {
+    fun `tags cache builder merges tag names and label attributes cleanly while skipping relation uuids`() {
         val attributes = listOf(
-            NoteAttributeEntity(noteId = "n1", attrKey = "course", attrValue = "DSP"),
-            NoteAttributeEntity(noteId = "n1", attrKey = "status", attrValue = "Review"),
-            NoteAttributeEntity(noteId = "n1", attrKey = "priority", attrValue = " ")
+            AttributeEntity(noteId = "n1", type = AttributeType.LABEL, name = "course", value = "DSP"),
+            AttributeEntity(noteId = "n1", type = AttributeType.LABEL, name = "status", value = "Review"),
+            AttributeEntity(noteId = "n1", type = AttributeType.LABEL, name = "priority", value = " "),
+            AttributeEntity(noteId = "n1", type = AttributeType.RELATION, name = "relatedTo", value = "uuid-should-skip")
         )
         val combined = TagsCacheBuilder.build(listOf("exam", "ece", "exam"), attributes)
         assertEquals("exam ece course=DSP status=Review priority", combined)
@@ -214,7 +216,7 @@ class PkmFeaturesTest {
 
     @Test
     fun `migration 1 to 2 defines valid additive sql matching room schema invariants`() {
-        assertEquals(2, VaultBackupManifest.CURRENT_SCHEMA_VERSION)
+        assertEquals(3, VaultBackupManifest.CURRENT_SCHEMA_VERSION)
         assertEquals(1, NotebringerMigrations.MIGRATION_1_2.startVersion)
         assertEquals(2, NotebringerMigrations.MIGRATION_1_2.endVersion)
 
@@ -263,6 +265,53 @@ class PkmFeaturesTest {
         } as SupportSQLiteDatabase
 
         NotebringerMigrations.MIGRATION_1_2.migrate(dbProxy)
+        assertEquals(statements, executed)
+    }
+
+    @Test
+    fun `migration 2 to 3 defines valid sql for branches attributes folder promotion and attribute upgrade`() {
+        assertEquals(2, NotebringerMigrations.MIGRATION_2_3.startVersion)
+        assertEquals(3, NotebringerMigrations.MIGRATION_2_3.endVersion)
+
+        val statements = NotebringerMigrations.MIGRATION_2_3_STATEMENTS
+        assertEquals(14, statements.size)
+
+        val alterIsFolder = statements[0]
+        assertTrue(alterIsFolder.contains("ALTER TABLE `notes` ADD COLUMN `is_folder` INTEGER NOT NULL DEFAULT 0"))
+
+        val joined = statements.joinToString("\n")
+        assertTrue(joined.contains("CREATE TABLE IF NOT EXISTS `branches`"))
+        assertTrue(joined.contains("PRIMARY KEY(`branch_id`)"))
+        assertTrue(joined.contains("CREATE UNIQUE INDEX IF NOT EXISTS `index_branches_note_id_parent_note_id` ON `branches` (`note_id`, `parent_note_id`)"))
+        assertTrue(joined.contains("FROM `folders`"))
+        assertTrue(joined.contains("CREATE TABLE IF NOT EXISTS `attributes`"))
+        assertTrue(joined.contains("`name` TEXT NOT NULL COLLATE NOCASE"))
+        assertTrue(joined.contains("index_attributes_note_id_position"))
+        assertTrue(joined.contains("FROM `note_attributes`"))
+
+        val copyIdx = statements.indexOfFirst { it.contains("FROM `note_attributes`") }
+        val dropIdx = statements.indexOfFirst { it.contains("DROP TABLE IF EXISTS `note_attributes`") }
+        assertTrue(copyIdx in 0 until dropIdx)
+
+        for (sql in statements) {
+            assertTrue(sql.isNotBlank())
+            assertFalse("Unexpected TRUNCATE in: $sql", sql.uppercase().contains("TRUNCATE"))
+            assertEquals("Unbalanced parentheses in: $sql", sql.count { it == '(' }, sql.count { it == ')' })
+            assertEquals("Even backticks required in: $sql", 0, sql.count { it == '`' } % 2)
+        }
+
+        val executed = mutableListOf<String>()
+        val dbProxy = Proxy.newProxyInstance(
+            SupportSQLiteDatabase::class.java.classLoader,
+            arrayOf(SupportSQLiteDatabase::class.java)
+        ) { _, method, args ->
+            if (method.name == "execSQL" && args != null && args.isNotEmpty() && args[0] is String) {
+                executed += args[0] as String
+            }
+            null
+        } as SupportSQLiteDatabase
+
+        NotebringerMigrations.MIGRATION_2_3.migrate(dbProxy)
         assertEquals(statements, executed)
     }
 }

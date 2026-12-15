@@ -75,8 +75,10 @@ import com.notebringer.app.data.local.entity.PaperTemplate
 import com.notebringer.app.data.local.entity.PaperTheme
 import com.notebringer.app.data.media.ImageBlockMetadata
 import com.notebringer.app.data.pdf.ExportPdfOptions
+import com.notebringer.app.ui.components.BranchTargetPickerDialog
 import com.notebringer.app.ui.editor.blocks.PasteFromAiSheet
 import com.notebringer.app.ui.editor.canvas.InkPageCanvas
+import com.notebringer.app.ui.editor.components.AttributesBacklinksSheet
 import com.notebringer.app.ui.editor.components.AudioBar
 import com.notebringer.app.ui.editor.components.BrushSettingsPopover
 import com.notebringer.app.ui.editor.components.BrushToolbar
@@ -94,7 +96,7 @@ import com.notebringer.app.ui.pdf.ExportPdfDialog
 @Composable
 fun EditorScreen(
     onBack: () -> Unit,
-    onOpenNote: (String) -> Unit = {},
+    onOpenNote: (String, String?) -> Unit = { _, _ -> },
     viewModel: EditorViewModel = hiltViewModel()
 ) {
     val context = LocalContext.current
@@ -116,9 +118,9 @@ fun EditorScreen(
         viewModel.clearStatusMessage()
     }
     LaunchedEffect(uiState.navigateToNoteRequest) {
-        val nextNoteId = uiState.navigateToNoteRequest ?: return@LaunchedEffect
+        val navReq = uiState.navigateToNoteRequest ?: return@LaunchedEffect
         viewModel.consumeNavigateToNoteRequest()
-        onOpenNote(nextNoteId)
+        onOpenNote(navReq.noteId, navReq.branchId)
     }
     var showCreateSubNoteDialog by remember { mutableStateOf(false) }
 
@@ -358,6 +360,8 @@ fun EditorScreen(
                 onOpenPageSorter = { viewModel.setShowPageSorter(true) },
                 onTogglePageMode = viewModel::togglePageMode,
                 onOpenPageSettings = { viewModel.setShowPageSettingsSheet(true) },
+                onOpenAttributesSheet = { viewModel.setShowAttributesSheet(true) },
+                onCloneNote = { viewModel.setShowCloneNoteDialog(true) },
                 onOpenRevisionHistory = { viewModel.setShowRevisionHistoryDialog(true) },
                 onCreateSubNote = { showCreateSubNoteDialog = true },
                 onExportToPdf = { viewModel.setShowExportPdfDialog(true) },
@@ -432,7 +436,7 @@ fun EditorScreen(
                     .padding(innerPadding)
                     .imePadding()
             ) {
-                if (uiState.parentBreadcrumb.isNotEmpty() || uiState.childNotes.isNotEmpty()) {
+                if (uiState.parentBreadcrumb.isNotEmpty() || uiState.childNotes.isNotEmpty() || uiState.noteBranches.size > 1) {
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceContainerLow,
                         modifier = Modifier.fillMaxWidth()
@@ -446,6 +450,19 @@ fun EditorScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
+                                Text(
+                                    text = "Root",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier
+                                        .clickable { navigateBackAndFlush() }
+                                        .padding(vertical = 4.dp, horizontal = 2.dp)
+                                )
+                                Text(
+                                    text = ">",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                                 uiState.parentBreadcrumb.forEach { ancestor ->
                                     Text(
                                         text = ancestor.title.ifBlank { "Untitled" },
@@ -471,6 +488,12 @@ fun EditorScreen(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
+                                if (uiState.noteBranches.size > 1) {
+                                    AssistChip(
+                                        onClick = viewModel::cycleBreadcrumbBranch,
+                                        label = { Text("Cloned ×${uiState.noteBranches.size}") }
+                                    )
+                                }
                                 uiState.childNotes.forEach { child ->
                                     AssistChip(
                                         onClick = { viewModel.openNoteViaNavigation(child.id) },
@@ -712,11 +735,15 @@ fun EditorScreen(
             smartLinksEnabled = uiState.smartLinksEnabled,
             stylusButtonAction = uiState.stylusButtonAction,
             activePage = uiState.activePage,
-            attributes = uiState.attributes,
+            resolvedAttributes = uiState.resolvedAttributes,
             backlinks = uiState.backlinks,
             onUpsertAttribute = viewModel::upsertCustomAttribute,
             onDeleteAttribute = viewModel::deleteCustomAttribute,
-            onOpenBacklinkNote = viewModel::openNoteViaNavigation,
+            onOpenAttributesSheet = {
+                viewModel.setShowPageSettingsSheet(false)
+                viewModel.setShowAttributesSheet(true)
+            },
+            onOpenBacklinkNote = { targetId -> viewModel.openNoteViaNavigation(targetId) },
             onTogglePageMode = viewModel::togglePageMode,
             onUpdateDefaults = viewModel::updateNoteDefaults,
             onUpdateCurrentPageOverrides = { tpl: PaperTemplate?, thm: PaperTheme? ->
@@ -783,6 +810,46 @@ fun EditorScreen(
                     Text("Cancel")
                 }
             }
+        )
+    }
+
+    if (uiState.showAttributesSheet && note != null) {
+        AttributesBacklinksSheet(
+            noteId = note.id,
+            resolvedAttributes = uiState.resolvedAttributes,
+            backlinks = uiState.backlinks,
+            noteBranches = uiState.noteBranches,
+            breadcrumbPaths = uiState.breadcrumbPaths,
+            allActiveNotes = uiState.allActiveNotes,
+            effectiveVersioningLimit = uiState.effectiveVersioningLimit,
+            onUpsertLabel = viewModel::upsertLabelAttribute,
+            onAddRelation = viewModel::addRelationAttribute,
+            onToggleInheritable = viewModel::setAttributeInheritable,
+            onDeleteAttribute = viewModel::deleteCustomAttribute,
+            onRequestCloneNote = {
+                viewModel.setShowAttributesSheet(false)
+                viewModel.setShowCloneNoteDialog(true)
+            },
+            onRemoveBranch = viewModel::removeBranchFromCurrentNote,
+            onOpenNote = { targetId, targetBranchId ->
+                viewModel.openNoteViaNavigation(targetId, targetBranchId)
+            },
+            onDismiss = { viewModel.setShowAttributesSheet(false) }
+        )
+    }
+
+    if (uiState.showCloneNoteDialog && note != null) {
+        BranchTargetPickerDialog(
+            title = "Clone \"${uiState.editableTitle.ifBlank { note.title }}\" To...",
+            sourceNoteId = note.id,
+            allNotes = uiState.allActiveNotes,
+            allBranches = uiState.allActiveBranches,
+            allowRootSelection = true,
+            allowPrefixInput = true,
+            onSelectTarget = { targetParentId, prefix ->
+                viewModel.cloneCurrentNoteTo(targetParentId, prefix)
+            },
+            onDismiss = { viewModel.setShowCloneNoteDialog(false) }
         )
     }
 

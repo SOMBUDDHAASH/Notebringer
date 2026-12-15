@@ -14,10 +14,12 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Redo
 import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.AccountTree
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DocumentScanner
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.Label
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Mic
@@ -80,6 +82,8 @@ fun EditorTopBar(
     onOpenPageSorter: () -> Unit,
     onTogglePageMode: () -> Unit,
     onOpenPageSettings: () -> Unit,
+    onOpenAttributesSheet: () -> Unit = {},
+    onCloneNote: () -> Unit = {},
     onOpenRevisionHistory: () -> Unit = {},
     onCreateSubNote: () -> Unit = {},
     onExportToPdf: () -> Unit,
@@ -156,6 +160,12 @@ fun EditorTopBar(
                     )
                 }
                 if (isTabletExpanded) {
+                    IconButton(onClick = onOpenAttributesSheet) {
+                        Icon(
+                            imageVector = Icons.Rounded.Label,
+                            contentDescription = "Attributes & backlinks"
+                        )
+                    }
                     IconButton(onClick = onToggleAudioBar) {
                         Icon(
                             imageVector = Icons.Rounded.Mic,
@@ -299,6 +309,26 @@ fun EditorTopBar(
                             onClick = {
                                 overflowExpanded = false
                                 onTogglePageMode()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Attributes & Backlinks") },
+                            leadingIcon = {
+                                Icon(Icons.Rounded.Label, contentDescription = null)
+                            },
+                            onClick = {
+                                overflowExpanded = false
+                                onOpenAttributesSheet()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Clone Note To...") },
+                            leadingIcon = {
+                                Icon(Icons.Rounded.ContentCopy, contentDescription = null)
+                            },
+                            onClick = {
+                                overflowExpanded = false
+                                onCloneNote()
                             }
                         )
                         DropdownMenuItem(

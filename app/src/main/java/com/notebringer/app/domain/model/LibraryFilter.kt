@@ -5,5 +5,6 @@ sealed interface LibraryFilter {
     data object Uncategorized : LibraryFilter
     data object Favorites : LibraryFilter
     data class Folder(val folderId: String) : LibraryFilter
+    data class Branch(val parentNoteId: String) : LibraryFilter
     data class Tag(val tagId: String) : LibraryFilter
 }

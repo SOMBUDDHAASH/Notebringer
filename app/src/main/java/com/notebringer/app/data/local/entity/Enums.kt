@@ -50,3 +50,9 @@ enum class NoteSortOption(val displayName: String) {
     TITLE_ASC("Title (A-Z)"),
     TITLE_DESC("Title (Z-A)")
 }
+
+/** Distinguishes Trilium-style `#label` metadata from `~relation` directed note links. */
+enum class AttributeType {
+    LABEL,
+    RELATION
+}

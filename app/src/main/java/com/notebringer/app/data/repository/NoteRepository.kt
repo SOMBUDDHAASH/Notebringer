@@ -2,10 +2,12 @@ package com.notebringer.app.data.repository
 
 import androidx.room.withTransaction
 import com.notebringer.app.data.local.NotebringerDatabase
+import com.notebringer.app.data.local.dao.BranchDao
 import com.notebringer.app.data.local.dao.FolderDao
 import com.notebringer.app.data.local.dao.NoteDao
 import com.notebringer.app.data.local.dao.PageDao
 import com.notebringer.app.data.local.dao.StrokeLayerDao
+import com.notebringer.app.data.local.entity.BranchEntity
 import com.notebringer.app.data.local.entity.NoteEntity
 import com.notebringer.app.data.local.entity.NoteSortOption
 import com.notebringer.app.data.local.entity.NoteWithPages
@@ -20,12 +22,18 @@ import com.notebringer.app.data.local.entity.newVaultId
 import com.notebringer.app.data.local.storage.VaultStorageManager
 import com.notebringer.app.data.local.util.FtsQuerySanitizer
 import com.notebringer.app.data.pdf.PdfBackgroundRenderer
+import com.notebringer.app.domain.model.BranchTreeBuilder
 import com.notebringer.app.domain.model.LibraryFilter
-import com.notebringer.app.domain.model.NoteHierarchyTreeBuilder
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import javax.inject.Inject
 import javax.inject.Singleton
+
+enum class BranchRemovalOutcome {
+    REMOVED_CLONE,
+    MOVED_NOTE_TO_TRASH,
+    NOT_FOUND
+}
 
 @Singleton
 class NoteRepository @Inject constructor(
@@ -34,6 +42,8 @@ class NoteRepository @Inject constructor(
     private val pageDao: PageDao,
     private val strokeLayerDao: StrokeLayerDao,
     private val folderDao: FolderDao,
+    private val branchDao: BranchDao,
+    private val tagsCacheSyncHelper: TagsCacheSyncHelper,
     private val vaultStorageManager: VaultStorageManager,
     private val pdfBackgroundRenderer: PdfBackgroundRenderer
 ) {
@@ -51,6 +61,7 @@ class NoteRepository @Inject constructor(
                 LibraryFilter.Uncategorized -> noteDao.observeNotesInFolder(null)
                 LibraryFilter.Favorites -> noteDao.observeFavoriteNotes()
                 is LibraryFilter.Folder -> noteDao.observeNotesInFolder(filter.folderId)
+                is LibraryFilter.Branch -> noteDao.observeDirectBranchChildNotes(filter.parentNoteId)
                 is LibraryFilter.Tag -> noteDao.observeNotesByTag(filter.tagId)
             }
         }
@@ -65,6 +76,12 @@ class NoteRepository @Inject constructor(
 
     fun observeActiveNoteHierarchy(): Flow<List<NoteEntity>> =
         noteDao.observeActiveNoteHierarchy()
+
+    fun observeActiveBranches(): Flow<List<BranchEntity>> =
+        branchDao.observeAllActiveBranches()
+
+    fun observeBranchesForNote(noteId: String): Flow<List<BranchEntity>> =
+        branchDao.observeBranchesForNote(noteId)
 
     fun observeChildNotes(parentNoteId: String): Flow<List<NoteEntity>> =
         noteDao.observeChildNotes(parentNoteId)
@@ -85,6 +102,7 @@ class NoteRepository @Inject constructor(
         paperTheme: PaperTheme = PaperTheme.SYSTEM
     ): NoteEntity {
         val now = System.currentTimeMillis()
+        val effectiveParentId = parentNoteId ?: folderId
         val resolvedFolderId = folderId ?: parentNoteId?.let { noteDao.getById(it)?.folderId }
         val noteId = newVaultId()
         val pageId = newVaultId()
@@ -94,6 +112,7 @@ class NoteRepository @Inject constructor(
             id = noteId,
             folderId = resolvedFolderId,
             parentNoteId = parentNoteId,
+            isFolder = false,
             title = title.trim().ifEmpty { "Untitled Note" },
             pageMode = pageMode,
             defaultPageSize = pageSize,
@@ -124,26 +143,196 @@ class NoteRepository @Inject constructor(
             noteDao.upsert(note)
             pageDao.upsert(firstPage)
             strokeLayerDao.upsert(firstLayer)
+            val branchPos = if (effectiveParentId == null) {
+                branchDao.nextRootPosition()
+            } else {
+                branchDao.nextChildPosition(effectiveParentId)
+            }
+            branchDao.upsert(
+                BranchEntity(
+                    branchId = newVaultId(),
+                    noteId = noteId,
+                    parentNoteId = effectiveParentId,
+                    notePosition = branchPos,
+                    isExpanded = true,
+                    createdAt = now,
+                    updatedAt = now
+                )
+            )
+            tagsCacheSyncHelper.syncSubtree(noteId)
         }
         return note
+    }
+
+    suspend fun cloneNoteToParent(
+        noteId: String,
+        targetParentNoteId: String?,
+        prefix: String? = null
+    ): BranchEntity? {
+        val note = noteDao.getById(noteId) ?: return null
+        if (note.isTrashed) return null
+        if (targetParentNoteId != null) {
+            val parent = noteDao.getById(targetParentNoteId) ?: return null
+            if (parent.isTrashed) return null
+        }
+
+        val activeBranches = branchDao.getAllActiveBranches()
+        if (BranchTreeBuilder.wouldCreateCycle(noteId, targetParentNoteId, activeBranches)) {
+            return null
+        }
+
+        val existing = if (targetParentNoteId == null) {
+            branchDao.findRootBranch(noteId)
+        } else {
+            branchDao.findBranch(noteId, targetParentNoteId)
+        }
+        if (existing != null) return null
+
+        val now = System.currentTimeMillis()
+        val pos = if (targetParentNoteId == null) {
+            branchDao.nextRootPosition()
+        } else {
+            branchDao.nextChildPosition(targetParentNoteId)
+        }
+        val clonedBranch = BranchEntity(
+            branchId = newVaultId(),
+            noteId = noteId,
+            parentNoteId = targetParentNoteId,
+            prefix = prefix?.trim()?.takeIf { it.isNotEmpty() },
+            notePosition = pos,
+            isExpanded = true,
+            createdAt = now,
+            updatedAt = now
+        )
+        database.withTransaction {
+            branchDao.upsert(clonedBranch)
+            noteDao.touchUpdatedAt(noteId, now)
+            tagsCacheSyncHelper.syncSubtree(noteId)
+        }
+        return clonedBranch
+    }
+
+    suspend fun moveBranch(branchId: String, newParentNoteId: String?): Boolean {
+        val branch = branchDao.getById(branchId) ?: return false
+        if (branch.parentNoteId == newParentNoteId) return true
+        val activeBranches = branchDao.getAllActiveBranches()
+        if (BranchTreeBuilder.wouldCreateCycle(branch.noteId, newParentNoteId, activeBranches)) {
+            return false
+        }
+        val duplicate = if (newParentNoteId == null) {
+            branchDao.findRootBranch(branch.noteId)
+        } else {
+            branchDao.findBranch(branch.noteId, newParentNoteId)
+        }
+        if (duplicate != null && duplicate.branchId != branchId) {
+            return false
+        }
+        val now = System.currentTimeMillis()
+        database.withTransaction {
+            val nextPos = if (newParentNoteId == null) {
+                branchDao.nextRootPosition()
+            } else {
+                branchDao.nextChildPosition(newParentNoteId)
+            }
+            branchDao.moveBranch(branchId, newParentNoteId, nextPos, now)
+            val allNoteBranches = branchDao.getBranchesForNote(branch.noteId)
+            if (allNoteBranches.size <= 1) {
+                noteDao.setParentNote(branch.noteId, newParentNoteId, now)
+            }
+            tagsCacheSyncHelper.syncSubtree(branch.noteId)
+        }
+        return true
+    }
+
+    suspend fun setBranchExpanded(branchId: String, isExpanded: Boolean) {
+        branchDao.setExpanded(branchId, isExpanded, System.currentTimeMillis())
+    }
+
+    suspend fun removeBranchOrTrashNote(branchId: String): BranchRemovalOutcome {
+        val branch = branchDao.getById(branchId) ?: return BranchRemovalOutcome.NOT_FOUND
+        val allActiveNotes = noteDao.getAllActiveNotes().associateBy { it.id }
+        val activeBranchesForNote = branchDao.getBranchesForNote(branch.noteId).filter { b ->
+            val pOk = b.parentNoteId == null || (allActiveNotes[b.parentNoteId]?.isTrashed == false)
+            pOk
+        }
+
+        if (activeBranchesForNote.size > 1) {
+            database.withTransaction {
+                branchDao.deleteBranch(branchId)
+                noteDao.touchUpdatedAt(branch.noteId, System.currentTimeMillis())
+                tagsCacheSyncHelper.syncSubtree(branch.noteId)
+            }
+            return BranchRemovalOutcome.REMOVED_CLONE
+        }
+
+        moveNoteToTrash(branch.noteId)
+        return BranchRemovalOutcome.MOVED_NOTE_TO_TRASH
     }
 
     suspend fun renameNote(noteId: String, title: String) {
         val trimmed = title.trim()
         if (trimmed.isEmpty()) return
-        noteDao.rename(noteId, trimmed, System.currentTimeMillis())
+        val now = System.currentTimeMillis()
+        database.withTransaction {
+            noteDao.rename(noteId, trimmed, now)
+            val existingNote = noteDao.getById(noteId)
+            if (existingNote?.isFolder == true) {
+                folderDao.getById(noteId)?.let { f ->
+                    folderDao.rename(noteId, trimmed, f.colorArgb, now)
+                }
+            }
+        }
     }
 
     suspend fun moveNoteToFolder(noteId: String, folderId: String?) {
-        noteDao.moveToFolder(noteId, folderId, System.currentTimeMillis())
+        val now = System.currentTimeMillis()
+        database.withTransaction {
+            noteDao.moveToFolder(noteId, folderId, now)
+            val primaryBranch = branchDao.getBranchesForNote(noteId).firstOrNull()
+            if (primaryBranch != null) {
+                val activeBranches = branchDao.getAllActiveBranches()
+                val duplicate = if (folderId == null) {
+                    branchDao.findRootBranch(noteId)
+                } else {
+                    branchDao.findBranch(noteId, folderId)
+                }
+                if (!BranchTreeBuilder.wouldCreateCycle(noteId, folderId, activeBranches) &&
+                    (duplicate == null || duplicate.branchId == primaryBranch.branchId)
+                ) {
+                    val pos = if (folderId == null) branchDao.nextRootPosition() else branchDao.nextChildPosition(folderId)
+                    branchDao.moveBranch(primaryBranch.branchId, folderId, pos, now)
+                }
+            }
+            tagsCacheSyncHelper.syncSubtree(noteId)
+        }
     }
 
     suspend fun setParentNote(noteId: String, parentNoteId: String?): Boolean {
-        val allById = noteDao.getAllActiveNotes().associateBy { it.id }
-        if (NoteHierarchyTreeBuilder.wouldCreateCycle(noteId, parentNoteId, allById)) {
+        val activeBranches = branchDao.getAllActiveBranches()
+        if (BranchTreeBuilder.wouldCreateCycle(noteId, parentNoteId, activeBranches)) {
             return false
         }
-        noteDao.setParentNote(noteId, parentNoteId, System.currentTimeMillis())
+        val now = System.currentTimeMillis()
+        database.withTransaction {
+            noteDao.setParentNote(noteId, parentNoteId, now)
+            val primaryBranch = branchDao.getBranchesForNote(noteId).firstOrNull()
+            val pos = if (parentNoteId == null) branchDao.nextRootPosition() else branchDao.nextChildPosition(parentNoteId)
+            if (primaryBranch != null) {
+                branchDao.moveBranch(primaryBranch.branchId, parentNoteId, pos, now)
+            } else {
+                branchDao.upsert(
+                    BranchEntity(
+                        branchId = newVaultId(),
+                        noteId = noteId,
+                        parentNoteId = parentNoteId,
+                        notePosition = pos,
+                        createdAt = now,
+                        updatedAt = now
+                    )
+                )
+            }
+            tagsCacheSyncHelper.syncSubtree(noteId)
+        }
         return true
     }
 
@@ -160,7 +349,33 @@ class NoteRepository @Inject constructor(
     }
 
     suspend fun moveNoteToTrash(noteId: String) {
-        noteDao.moveToTrash(noteId, System.currentTimeMillis())
+        database.withTransaction {
+            val allBranches = branchDao.getAllBranches()
+            val allNotes = noteDao.getAllActiveNotes().associateBy { it.id }
+            val toTrash = LinkedHashSet<String>()
+            toTrash += noteId
+
+            // Trash descendants only if they have no other live parent outside the trashed subtree
+            var changed: Boolean
+            do {
+                changed = false
+                for ((candidateId, _) in allNotes) {
+                    if (candidateId in toTrash) continue
+                    val incoming = allBranches.filter { it.noteId == candidateId }
+                    if (incoming.isEmpty()) continue
+                    val hasSurvivingBranch = incoming.any { br ->
+                        val pid = br.parentNoteId
+                        pid == null || (pid !in toTrash && allNotes[pid]?.isTrashed == false)
+                    }
+                    if (!hasSurvivingBranch) {
+                        toTrash += candidateId
+                        changed = true
+                    }
+                }
+            } while (changed)
+
+            noteDao.moveToTrashBulk(toTrash.toList(), System.currentTimeMillis())
+        }
     }
 
     suspend fun restoreNoteFromTrash(noteId: String) {
@@ -171,7 +386,30 @@ class NoteRepository @Inject constructor(
             if (parentFolder == null || parentFolder.isTrashed) {
                 noteDao.detachFromFolder(noteId, now)
             }
+            val branches = branchDao.getBranchesForNote(noteId)
+            val allActive = noteDao.getAllActiveNotes().associateBy { it.id }
+            val hasLivePlacement = branches.any { br ->
+                br.parentNoteId == null || br.parentNoteId in allActive
+            }
+            if (!hasLivePlacement) {
+                val firstBranch = branches.firstOrNull()
+                if (firstBranch != null && branchDao.findRootBranch(noteId) == null) {
+                    branchDao.moveBranch(firstBranch.branchId, null, branchDao.nextRootPosition(), now)
+                } else if (firstBranch == null) {
+                    branchDao.upsert(
+                        BranchEntity(
+                            branchId = newVaultId(),
+                            noteId = noteId,
+                            parentNoteId = null,
+                            notePosition = branchDao.nextRootPosition(),
+                            createdAt = now,
+                            updatedAt = now
+                        )
+                    )
+                }
+            }
             noteDao.restoreFromTrash(noteId, now)
+            tagsCacheSyncHelper.syncSubtree(noteId)
         }
     }
 

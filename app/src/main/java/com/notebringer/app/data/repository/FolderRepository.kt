@@ -2,10 +2,14 @@ package com.notebringer.app.data.repository
 
 import androidx.room.withTransaction
 import com.notebringer.app.data.local.NotebringerDatabase
+import com.notebringer.app.data.local.dao.BranchDao
 import com.notebringer.app.data.local.dao.FolderDao
 import com.notebringer.app.data.local.dao.NoteDao
+import com.notebringer.app.data.local.entity.BranchEntity
 import com.notebringer.app.data.local.entity.FolderEntity
+import com.notebringer.app.data.local.entity.NoteEntity
 import com.notebringer.app.data.local.entity.newVaultId
+import com.notebringer.app.domain.model.BranchTreeBuilder
 import com.notebringer.app.domain.model.FolderTreeBuilder
 import com.notebringer.app.domain.model.FolderTreeNode
 import kotlinx.coroutines.flow.Flow
@@ -17,7 +21,8 @@ import javax.inject.Singleton
 class FolderRepository @Inject constructor(
     private val database: NotebringerDatabase,
     private val folderDao: FolderDao,
-    private val noteDao: NoteDao
+    private val noteDao: NoteDao,
+    private val branchDao: BranchDao
 ) {
     fun observeActiveFolderTree(): Flow<List<FolderTreeNode>> =
         folderDao.observeAllActiveFolders().map { FolderTreeBuilder.build(it) }
@@ -35,22 +40,54 @@ class FolderRepository @Inject constructor(
     ): FolderEntity {
         val trimmed = name.trim().ifEmpty { "Untitled Folder" }
         val now = System.currentTimeMillis()
+        val id = newVaultId()
         val entity = FolderEntity(
-            id = newVaultId(),
+            id = id,
             parentId = parentId,
             name = trimmed,
             colorArgb = colorArgb,
             createdAt = now,
             updatedAt = now
         )
-        folderDao.upsert(entity)
+        database.withTransaction {
+            val existingParentInFolders = parentId?.let { folderDao.getById(it) }
+            if (existingParentInFolders != null || parentId == null) {
+                folderDao.upsert(entity)
+            }
+            val pos = if (parentId == null) branchDao.nextRootPosition() else branchDao.nextChildPosition(parentId)
+            val mirroredNote = NoteEntity(
+                id = id,
+                folderId = null,
+                parentNoteId = parentId,
+                isFolder = true,
+                title = trimmed,
+                createdAt = now,
+                updatedAt = now
+            )
+            noteDao.upsert(mirroredNote)
+            branchDao.upsert(
+                BranchEntity(
+                    branchId = "br_$id",
+                    noteId = id,
+                    parentNoteId = parentId,
+                    notePosition = pos,
+                    isExpanded = true,
+                    createdAt = now,
+                    updatedAt = now
+                )
+            )
+        }
         return entity
     }
 
     suspend fun renameFolder(folderId: String, name: String, colorArgb: Int) {
         val trimmed = name.trim()
         if (trimmed.isEmpty()) return
-        folderDao.rename(folderId, trimmed, colorArgb, System.currentTimeMillis())
+        val now = System.currentTimeMillis()
+        database.withTransaction {
+            folderDao.rename(folderId, trimmed, colorArgb, now)
+            noteDao.rename(folderId, trimmed, now)
+        }
     }
 
     suspend fun moveFolder(folderId: String, newParentId: String?): Boolean {
@@ -59,7 +96,31 @@ class FolderRepository @Inject constructor(
         if (newParentId != null && isDescendant(allFolders, ancestorId = folderId, candidateId = newParentId)) {
             return false
         }
-        folderDao.move(folderId, newParentId, System.currentTimeMillis())
+        val allBranches = branchDao.getAllActiveBranches()
+        if (BranchTreeBuilder.wouldCreateCycle(folderId, newParentId, allBranches)) {
+            return false
+        }
+        val now = System.currentTimeMillis()
+        database.withTransaction {
+            folderDao.move(folderId, newParentId, now)
+            noteDao.setParentNote(folderId, newParentId, now)
+            val existingBranch = branchDao.getBranchesForNote(folderId).firstOrNull()
+            val pos = if (newParentId == null) branchDao.nextRootPosition() else branchDao.nextChildPosition(newParentId)
+            if (existingBranch != null) {
+                branchDao.moveBranch(existingBranch.branchId, newParentId, pos, now)
+            } else {
+                branchDao.upsert(
+                    BranchEntity(
+                        branchId = "br_$folderId",
+                        noteId = folderId,
+                        parentNoteId = newParentId,
+                        notePosition = pos,
+                        createdAt = now,
+                        updatedAt = now
+                    )
+                )
+            }
+        }
         return true
     }
 
@@ -70,6 +131,7 @@ class FolderRepository @Inject constructor(
             if (subtreeIds.isEmpty()) return@withTransaction
             val now = System.currentTimeMillis()
             folderDao.moveToTrashBulk(subtreeIds, now)
+            noteDao.moveToTrashBulk(subtreeIds, now)
             noteDao.moveFolderNotesToTrash(subtreeIds, now)
         }
     }
@@ -81,22 +143,29 @@ class FolderRepository @Inject constructor(
             val root = byId[folderId] ?: return@withTransaction
             val now = System.currentTimeMillis()
 
-            // Detach to root if parent is missing or still trashed so restored folder stays visible
             val parent = root.parentId?.let { byId[it] }
             if (parent == null || parent.isTrashed) {
                 folderDao.moveToRoot(folderId, now)
+                noteDao.setParentNote(folderId, null, now)
+                branchDao.getBranchesForNote(folderId).firstOrNull()?.let { br ->
+                    branchDao.moveBranch(br.branchId, null, branchDao.nextRootPosition(), now)
+                }
             }
 
             val subtreeIds = collectSubtreeIds(allFolders, rootId = folderId)
             if (subtreeIds.isNotEmpty()) {
                 folderDao.restoreFromTrashBulk(subtreeIds, now)
+                noteDao.restoreFromTrashBulk(subtreeIds, now)
                 noteDao.restoreFolderNotesFromTrash(subtreeIds, now)
             }
         }
     }
 
     suspend fun deleteFolderPermanently(folderId: String) {
-        folderDao.deletePermanently(folderId)
+        database.withTransaction {
+            folderDao.deletePermanently(folderId)
+            noteDao.deletePermanently(folderId)
+        }
     }
 
     private fun collectSubtreeIds(allFolders: List<FolderEntity>, rootId: String): List<String> {

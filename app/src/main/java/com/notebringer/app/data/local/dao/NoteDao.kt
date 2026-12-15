@@ -30,7 +30,7 @@ interface NoteDao {
     @Query(
         """
         SELECT * FROM notes
-        WHERE is_trashed = 0
+        WHERE is_trashed = 0 AND is_folder = 0
         ORDER BY is_pinned DESC, updated_at DESC
         """
     )
@@ -39,10 +39,15 @@ interface NoteDao {
     @Transaction
     @Query(
         """
-        SELECT * FROM notes
-        WHERE is_trashed = 0
-          AND ((:folderId IS NULL AND folder_id IS NULL) OR folder_id = :folderId)
-        ORDER BY is_pinned DESC, updated_at DESC
+        SELECT DISTINCT notes.* FROM notes
+        LEFT JOIN branches ON notes.id = branches.note_id
+        WHERE notes.is_trashed = 0
+          AND notes.is_folder = 0
+          AND (
+              (:folderId IS NULL AND notes.folder_id IS NULL AND (branches.branch_id IS NULL OR branches.parent_note_id IS NULL))
+              OR (:folderId IS NOT NULL AND (notes.folder_id = :folderId OR branches.parent_note_id = :folderId))
+          )
+        ORDER BY notes.is_pinned DESC, notes.updated_at DESC
         """
     )
     fun observeNotesInFolder(folderId: String?): Flow<List<NoteWithTags>>
@@ -50,15 +55,27 @@ interface NoteDao {
     @Transaction
     @Query(
         """
+        SELECT DISTINCT notes.* FROM notes
+        INNER JOIN branches ON notes.id = branches.note_id
+        WHERE branches.parent_note_id = :parentNoteId
+          AND notes.is_trashed = 0
+        ORDER BY notes.is_pinned DESC, branches.note_position ASC, notes.updated_at DESC
+        """
+    )
+    fun observeDirectBranchChildNotes(parentNoteId: String): Flow<List<NoteWithTags>>
+
+    @Transaction
+    @Query(
+        """
         SELECT * FROM notes
-        WHERE is_trashed = 0 AND is_favorite = 1
+        WHERE is_trashed = 0 AND is_favorite = 1 AND is_folder = 0
         ORDER BY is_pinned DESC, updated_at DESC
         """
     )
     fun observeFavoriteNotes(): Flow<List<NoteWithTags>>
 
     @Transaction
-    @Query("SELECT * FROM notes WHERE is_trashed = 1 ORDER BY trashed_at DESC")
+    @Query("SELECT * FROM notes WHERE is_trashed = 1 AND is_folder = 0 ORDER BY trashed_at DESC")
     fun observeTrashedNotes(): Flow<List<NoteWithTags>>
 
     @Transaction
@@ -66,7 +83,7 @@ interface NoteDao {
         """
         SELECT notes.* FROM notes
         INNER JOIN note_tag_cross_ref ON notes.id = note_tag_cross_ref.note_id
-        WHERE note_tag_cross_ref.tag_id = :tagId AND notes.is_trashed = 0
+        WHERE note_tag_cross_ref.tag_id = :tagId AND notes.is_trashed = 0 AND notes.is_folder = 0
         ORDER BY notes.is_pinned DESC, notes.updated_at DESC
         """
     )
@@ -80,6 +97,7 @@ interface NoteDao {
         WHERE notes_fts MATCH :sanitizedFtsQuery
           AND notes.is_trashed = 0
           AND notes.is_locked = 0
+          AND notes.is_folder = 0
         ORDER BY notes.is_pinned DESC, notes.updated_at DESC
         """
     )
@@ -200,6 +218,12 @@ interface NoteDao {
         """
     )
     suspend fun findActiveNoteByTitle(title: String): NoteEntity?
+
+    @Query("UPDATE notes SET is_trashed = 1, trashed_at = :now, updated_at = :now WHERE id IN (:noteIds)")
+    suspend fun moveToTrashBulk(noteIds: List<String>, now: Long)
+
+    @Query("UPDATE notes SET is_trashed = 0, trashed_at = NULL, updated_at = :now WHERE id IN (:noteIds)")
+    suspend fun restoreFromTrashBulk(noteIds: List<String>, now: Long)
 
     @Query("UPDATE notes SET parent_note_id = :parentNoteId, updated_at = :now WHERE id = :noteId")
     suspend fun setParentNote(noteId: String, parentNoteId: String?, now: Long)

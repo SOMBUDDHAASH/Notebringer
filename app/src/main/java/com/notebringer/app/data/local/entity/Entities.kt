@@ -76,6 +76,8 @@ data class NoteEntity(
     val folderId: String? = null,
     @ColumnInfo(name = "parent_note_id")
     val parentNoteId: String? = null,
+    @ColumnInfo(name = "is_folder", defaultValue = "0")
+    val isFolder: Boolean = false,
     val title: String,
     @ColumnInfo(name = "page_mode")
     val pageMode: PageMode = PageMode.PAGED,
@@ -361,8 +363,58 @@ data class NoteRevisionEntity(
     val createdAt: Long = System.currentTimeMillis()
 )
 
+/**
+ * Trilium-style DAG tree placement entity decoupling hierarchy position from [NoteEntity].
+ * Multiple [BranchEntity] rows may reference the same [noteId], cloning that note across
+ * multiple parent notes while sharing one underlying content body.
+ */
 @Entity(
-    tableName = "note_attributes",
+    tableName = "branches",
+    foreignKeys = [
+        ForeignKey(
+            entity = NoteEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["note_id"],
+            onDelete = ForeignKey.CASCADE
+        ),
+        ForeignKey(
+            entity = NoteEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["parent_note_id"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [
+        Index(value = ["note_id"]),
+        Index(value = ["parent_note_id", "note_position"]),
+        Index(value = ["note_id", "parent_note_id"], unique = true)
+    ]
+)
+data class BranchEntity(
+    @PrimaryKey
+    @ColumnInfo(name = "branch_id")
+    val branchId: String = newVaultId(),
+    @ColumnInfo(name = "note_id")
+    val noteId: String,
+    @ColumnInfo(name = "parent_note_id")
+    val parentNoteId: String? = null,
+    val prefix: String? = null,
+    @ColumnInfo(name = "note_position")
+    val notePosition: Int = 0,
+    @ColumnInfo(name = "is_expanded")
+    val isExpanded: Boolean = true,
+    @ColumnInfo(name = "created_at")
+    val createdAt: Long = System.currentTimeMillis(),
+    @ColumnInfo(name = "updated_at")
+    val updatedAt: Long = createdAt
+)
+
+/**
+ * Trilium-style attribute attached to a note: either a `#label` (`key=value` or flag) or a
+ * `~relation` (`value` holds the target `noteId`), with optional subtree inheritance.
+ */
+@Entity(
+    tableName = "attributes",
     foreignKeys = [
         ForeignKey(
             entity = NoteEntity::class,
@@ -372,18 +424,23 @@ data class NoteRevisionEntity(
         )
     ],
     indices = [
-        Index(value = ["note_id", "attr_key"], unique = true)
+        Index(value = ["note_id", "position"]),
+        Index(value = ["type", "name"]),
+        Index(value = ["type", "value"])
     ]
 )
-data class NoteAttributeEntity(
+data class AttributeEntity(
     @PrimaryKey
     val id: String = newVaultId(),
     @ColumnInfo(name = "note_id")
     val noteId: String,
-    @ColumnInfo(name = "attr_key", collate = ColumnInfo.NOCASE)
-    val attrKey: String,
-    @ColumnInfo(name = "attr_value")
-    val attrValue: String,
+    val type: AttributeType = AttributeType.LABEL,
+    @ColumnInfo(collate = ColumnInfo.NOCASE)
+    val name: String,
+    val value: String = "",
+    @ColumnInfo(name = "is_inheritable")
+    val isInheritable: Boolean = false,
+    val position: Int = 0,
     @ColumnInfo(name = "created_at")
     val createdAt: Long = System.currentTimeMillis()
 )

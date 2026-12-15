@@ -13,9 +13,10 @@ import com.notebringer.app.data.ink.InkColorAdapter
 import com.notebringer.app.data.ink.InkToolType
 import com.notebringer.app.data.ink.PersistedStroke
 import com.notebringer.app.data.ink.StylusButtonAction
+import com.notebringer.app.data.local.entity.AttributeEntity
+import com.notebringer.app.data.local.entity.BranchEntity
 import com.notebringer.app.data.local.entity.ContentBlockEntity
 import com.notebringer.app.data.local.entity.ContentBlockType
-import com.notebringer.app.data.local.entity.NoteAttributeEntity
 import com.notebringer.app.data.local.entity.NoteEntity
 import com.notebringer.app.data.local.entity.NoteRevisionEntity
 import com.notebringer.app.data.local.entity.PageEntity
@@ -23,8 +24,16 @@ import com.notebringer.app.data.local.entity.PaperTemplate
 import com.notebringer.app.data.local.entity.PaperTheme
 import com.notebringer.app.data.markdown.NormalizedClipboardResult
 import com.notebringer.app.data.pdf.ExportProgress
+import com.notebringer.app.data.pkm.ResolvedBacklink
+import com.notebringer.app.data.pkm.ResolvedNoteAttributes
+import com.notebringer.app.domain.model.BranchBreadcrumbItem
 import com.notebringer.app.ui.editor.canvas.PaperTemplateRenderer
 import com.notebringer.app.ui.editor.components.AudioRecordingItem
+
+data class NavigateToNoteRequest(
+    val noteId: String,
+    val branchId: String? = null
+)
 
 data class PendingSlashLinkRequest(
     val pageId: String,
@@ -84,17 +93,25 @@ data class EditorUiState(
     val showPageSorter: Boolean = false,
     val showExportPdfDialog: Boolean = false,
     val exportProgress: ExportProgress? = null,
+    val activeBranchId: String? = null,
     val parentBreadcrumb: List<NoteEntity> = emptyList(),
+    val breadcrumbPaths: List<List<BranchBreadcrumbItem>> = emptyList(),
     val childNotes: List<NoteEntity> = emptyList(),
-    val backlinks: List<NoteEntity> = emptyList(),
+    val noteBranches: List<BranchEntity> = emptyList(),
+    val allActiveBranches: List<BranchEntity> = emptyList(),
+    val resolvedAttributes: ResolvedNoteAttributes? = null,
+    val backlinks: List<ResolvedBacklink> = emptyList(),
     val allActiveNotes: List<NoteEntity> = emptyList(),
     val revisions: List<NoteRevisionEntity> = emptyList(),
-    val attributes: List<NoteAttributeEntity> = emptyList(),
+    val attributes: List<AttributeEntity> = emptyList(),
+    val effectiveVersioningLimit: Int = 15,
+    val showAttributesSheet: Boolean = false,
+    val showCloneNoteDialog: Boolean = false,
     val showRevisionHistoryDialog: Boolean = false,
     val pendingMissingWikiLinkTitle: String? = null,
     val pendingSlashLinkRequest: PendingSlashLinkRequest? = null,
     val pendingBlockTextReplacement: PendingBlockTextReplacement? = null,
-    val navigateToNoteRequest: String? = null,
+    val navigateToNoteRequest: NavigateToNoteRequest? = null,
     val isLoading: Boolean = true,
     val statusMessage: String? = null
 ) {

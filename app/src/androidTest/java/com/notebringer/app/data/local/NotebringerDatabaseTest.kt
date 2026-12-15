@@ -4,6 +4,9 @@ import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.notebringer.app.data.local.entity.AttributeEntity
+import com.notebringer.app.data.local.entity.AttributeType
+import com.notebringer.app.data.local.entity.BranchEntity
 import com.notebringer.app.data.local.entity.NoteEntity
 import com.notebringer.app.data.local.entity.NoteRevisionEntity
 import com.notebringer.app.data.local.entity.PageEntity
@@ -103,5 +106,48 @@ class NotebringerDatabaseTest {
         val remaining = revisionDao.observeRevisionsForNote("n_rev").first()
         assertEquals(15, remaining.size)
         assertEquals((20 downTo 6).map { "r$it" }, remaining.map { it.id })
+    }
+
+    @Test
+    fun branchDaoClonesNoteUnderTwoParentsAndAttributeDaoStoresLabelsAndRelations() = runTest {
+        val noteDao = database.noteDao()
+        val branchDao = database.branchDao()
+        val attributeDao = database.attributeDao()
+
+        noteDao.upsert(NoteEntity(id = "f1", isFolder = true, title = "Course A"))
+        noteDao.upsert(NoteEntity(id = "f2", isFolder = true, title = "Exam Prep"))
+        noteDao.upsert(NoteEntity(id = "n_shared", title = "Shared Formula Sheet"))
+
+        branchDao.upsert(BranchEntity(branchId = "b_f1", noteId = "f1", parentNoteId = null))
+        branchDao.upsert(BranchEntity(branchId = "b_f2", noteId = "f2", parentNoteId = null))
+        branchDao.upsert(BranchEntity(branchId = "b_clone1", noteId = "n_shared", parentNoteId = "f1"))
+        branchDao.upsert(BranchEntity(branchId = "b_clone2", noteId = "n_shared", parentNoteId = "f2"))
+
+        assertEquals(2, branchDao.getBranchesForNote("n_shared").size)
+        assertEquals(1, noteDao.observeDirectBranchChildNotes("f1").first().size)
+        assertEquals(1, noteDao.observeDirectBranchChildNotes("f2").first().size)
+
+        attributeDao.upsert(
+            AttributeEntity(
+                id = "a1",
+                noteId = "f1",
+                type = AttributeType.LABEL,
+                name = "course",
+                value = "DSP",
+                isInheritable = true
+            )
+        )
+        attributeDao.upsert(
+            AttributeEntity(
+                id = "a2",
+                noteId = "n_shared",
+                type = AttributeType.RELATION,
+                name = "belongsTo",
+                value = "f1"
+            )
+        )
+
+        assertEquals(1, attributeDao.getAttributesForNote("f1").size)
+        assertEquals(1, attributeDao.getIncomingRelations("f1").size)
     }
 }

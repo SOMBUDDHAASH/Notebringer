@@ -5,9 +5,10 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import com.notebringer.app.data.local.NotebringerDatabase
 import com.notebringer.app.data.local.NotebringerMigrations
+import com.notebringer.app.data.local.dao.AttributeDao
+import com.notebringer.app.data.local.dao.BranchDao
 import com.notebringer.app.data.local.dao.ContentBlockDao
 import com.notebringer.app.data.local.dao.FolderDao
-import com.notebringer.app.data.local.dao.NoteAttributeDao
 import com.notebringer.app.data.local.dao.NoteDao
 import com.notebringer.app.data.local.dao.NoteLinkDao
 import com.notebringer.app.data.local.dao.NoteRevisionDao
@@ -33,7 +34,10 @@ object DatabaseModule {
             NotebringerDatabase::class.java,
             NotebringerDatabase.DATABASE_NAME
         )
-            .addMigrations(NotebringerMigrations.MIGRATION_1_2)
+            .addMigrations(
+                NotebringerMigrations.MIGRATION_1_2,
+                NotebringerMigrations.MIGRATION_2_3
+            )
             .setJournalMode(RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING)
             .build()
 
@@ -45,5 +49,6 @@ object DatabaseModule {
     @Provides fun provideTagDao(db: NotebringerDatabase): TagDao = db.tagDao()
     @Provides fun provideNoteLinkDao(db: NotebringerDatabase): NoteLinkDao = db.noteLinkDao()
     @Provides fun provideNoteRevisionDao(db: NotebringerDatabase): NoteRevisionDao = db.noteRevisionDao()
-    @Provides fun provideNoteAttributeDao(db: NotebringerDatabase): NoteAttributeDao = db.noteAttributeDao()
+    @Provides fun provideBranchDao(db: NotebringerDatabase): BranchDao = db.branchDao()
+    @Provides fun provideAttributeDao(db: NotebringerDatabase): AttributeDao = db.attributeDao()
 }

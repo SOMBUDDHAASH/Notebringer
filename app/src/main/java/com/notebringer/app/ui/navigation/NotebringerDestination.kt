@@ -9,4 +9,7 @@ data object LibraryRoute
 data object TrashRoute
 
 @Serializable
-data class EditorRoute(val noteId: String)
+data class EditorRoute(
+    val noteId: String,
+    val branchId: String? = null
+)

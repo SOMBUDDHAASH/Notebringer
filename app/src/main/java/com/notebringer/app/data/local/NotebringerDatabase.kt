@@ -4,18 +4,20 @@ import androidx.room.Database
 import androidx.room.RoomDatabase
 import androidx.room.TypeConverters
 import com.notebringer.app.data.local.converter.NotebringerTypeConverters
+import com.notebringer.app.data.local.dao.AttributeDao
+import com.notebringer.app.data.local.dao.BranchDao
 import com.notebringer.app.data.local.dao.ContentBlockDao
 import com.notebringer.app.data.local.dao.FolderDao
-import com.notebringer.app.data.local.dao.NoteAttributeDao
 import com.notebringer.app.data.local.dao.NoteDao
 import com.notebringer.app.data.local.dao.NoteLinkDao
 import com.notebringer.app.data.local.dao.NoteRevisionDao
 import com.notebringer.app.data.local.dao.PageDao
 import com.notebringer.app.data.local.dao.StrokeLayerDao
 import com.notebringer.app.data.local.dao.TagDao
+import com.notebringer.app.data.local.entity.AttributeEntity
+import com.notebringer.app.data.local.entity.BranchEntity
 import com.notebringer.app.data.local.entity.ContentBlockEntity
 import com.notebringer.app.data.local.entity.FolderEntity
-import com.notebringer.app.data.local.entity.NoteAttributeEntity
 import com.notebringer.app.data.local.entity.NoteEntity
 import com.notebringer.app.data.local.entity.NoteFtsEntity
 import com.notebringer.app.data.local.entity.NoteLinkEntity
@@ -37,9 +39,10 @@ import com.notebringer.app.data.local.entity.TagEntity
         NoteTagCrossRef::class,
         NoteLinkEntity::class,
         NoteRevisionEntity::class,
-        NoteAttributeEntity::class
+        BranchEntity::class,
+        AttributeEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = true
 )
 @TypeConverters(NotebringerTypeConverters::class)
@@ -52,7 +55,8 @@ abstract class NotebringerDatabase : RoomDatabase() {
     abstract fun tagDao(): TagDao
     abstract fun noteLinkDao(): NoteLinkDao
     abstract fun noteRevisionDao(): NoteRevisionDao
-    abstract fun noteAttributeDao(): NoteAttributeDao
+    abstract fun branchDao(): BranchDao
+    abstract fun attributeDao(): AttributeDao
 
     companion object {
         const val DATABASE_NAME = "notebringer.db"

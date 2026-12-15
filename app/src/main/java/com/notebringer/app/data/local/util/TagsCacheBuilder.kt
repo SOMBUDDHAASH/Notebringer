@@ -1,14 +1,15 @@
 package com.notebringer.app.data.local.util
 
-import com.notebringer.app.data.local.entity.NoteAttributeEntity
+import com.notebringer.app.data.local.entity.AttributeEntity
+import com.notebringer.app.data.local.entity.AttributeType
 
 /**
- * Formats assigned tag names and custom `key=value` attributes into a single FTS4-indexed
- * `tags_cache` string for [com.notebringer.app.data.local.entity.NoteEntity].
+ * Formats assigned tag names and effective `#label` attributes (`LABEL` only; `RELATION` UUIDs are
+ * omitted) into a single FTS4-indexed `tags_cache` string for `NoteEntity`.
  */
 object TagsCacheBuilder {
 
-    fun build(tagNames: List<String>, attributes: List<NoteAttributeEntity>): String {
+    fun build(tagNames: List<String>, attributes: List<AttributeEntity>): String {
         val parts = LinkedHashSet<String>()
         for (tag in tagNames) {
             val trimmed = tag.trim()
@@ -17,8 +18,9 @@ object TagsCacheBuilder {
             }
         }
         for (attr in attributes) {
-            val k = attr.attrKey.trim()
-            val v = attr.attrValue.trim()
+            if (attr.type != AttributeType.LABEL) continue
+            val k = attr.name.trim().removePrefix("#")
+            val v = attr.value.trim()
             if (k.isNotEmpty() && v.isNotEmpty()) {
                 parts += "$k=$v"
             } else if (k.isNotEmpty()) {

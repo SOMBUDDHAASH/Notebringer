@@ -1,6 +1,7 @@
 package com.notebringer.app.data.local.converter
 
 import androidx.room.TypeConverter
+import com.notebringer.app.data.local.entity.AttributeType
 import com.notebringer.app.data.local.entity.BlockPlacement
 import com.notebringer.app.data.local.entity.ContentBlockType
 import com.notebringer.app.data.local.entity.PageMode
@@ -32,6 +33,10 @@ class NotebringerTypeConverters {
     @TypeConverter fun fromBlockPlacement(value: BlockPlacement): String = value.name
     @TypeConverter fun toBlockPlacement(value: String): BlockPlacement =
         decodeEnum(value, BlockPlacement.FLOATING)
+
+    @TypeConverter fun fromAttributeType(value: AttributeType): String = value.name
+    @TypeConverter fun toAttributeType(value: String): AttributeType =
+        decodeEnum(value, AttributeType.LABEL)
 
     private inline fun <reified T : Enum<T>> decodeEnum(raw: String, fallback: T): T =
         runCatching { enumValueOf<T>(raw) }.getOrDefault(fallback)

@@ -2,12 +2,15 @@ package com.notebringer.app.ui.library
 
 import com.notebringer.app.data.backup.VaultBackupProgress
 import com.notebringer.app.data.backup.VaultStorageBreakdown
+import com.notebringer.app.data.local.entity.BranchEntity
 import com.notebringer.app.data.local.entity.FolderEntity
+import com.notebringer.app.data.local.entity.NoteEntity
 import com.notebringer.app.data.local.entity.NoteSortOption
 import com.notebringer.app.data.local.entity.NoteWithTags
 import com.notebringer.app.data.local.entity.TagEntity
 import com.notebringer.app.data.pdf.ExportProgress
 import com.notebringer.app.data.pdf.PdfImportProgress
+import com.notebringer.app.domain.model.BranchTreeNode
 import com.notebringer.app.domain.model.FolderTreeNode
 import com.notebringer.app.domain.model.LibraryFilter
 import com.notebringer.app.domain.model.NoteDateSection
@@ -30,8 +33,13 @@ data class LibraryUiState(
     val flatFolders: List<FolderEntity> = emptyList(),
     val expandedFolderIds: Set<String> = emptySet(),
     val noteHierarchyTree: List<NoteTreeNode> = emptyList(),
+    val branchTree: List<BranchTreeNode> = emptyList(),
+    val allActiveHierarchyNotes: List<NoteEntity> = emptyList(),
+    val allActiveBranches: List<BranchEntity> = emptyList(),
+    val cloneCountByNoteId: Map<String, Int> = emptyMap(),
     val expandedNoteIds: Set<String> = emptySet(),
     val activeBreadcrumb: List<FolderEntity> = emptyList(),
+    val activeBranchBreadcrumb: List<NoteEntity> = emptyList(),
     val allTags: List<TagEntity> = emptyList(),
     val notes: List<NoteWithTags> = emptyList(),
     val dateSections: List<NoteDateSection> = emptyList(),
@@ -57,6 +65,11 @@ data class LibraryUiState(
             filter is LibraryFilter.AllNotes -> "All Notes"
             filter is LibraryFilter.Favorites -> "Favorites"
             filter is LibraryFilter.Uncategorized -> "Uncategorized"
+            filter is LibraryFilter.Branch -> {
+                allActiveHierarchyNotes.firstOrNull { it.id == filter.parentNoteId }
+                    ?.title?.ifBlank { "Untitled" }
+                    ?: "Subtree"
+            }
             filter is LibraryFilter.Folder -> activeBreadcrumb.lastOrNull()?.name ?: "Folder"
             filter is LibraryFilter.Tag -> {
                 val tag = allTags.firstOrNull { it.id == filter.tagId }

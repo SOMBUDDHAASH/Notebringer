@@ -15,6 +15,7 @@ import com.notebringer.app.data.backup.VaultStorageBreakdown
 import com.notebringer.app.data.ink.BrushPresetStore
 import com.notebringer.app.data.ink.EditorPreferences
 import com.notebringer.app.data.local.entity.BlockPlacement
+import com.notebringer.app.data.local.entity.BranchEntity
 import com.notebringer.app.data.local.entity.ContentBlockEntity
 import com.notebringer.app.data.local.entity.ContentBlockType
 import com.notebringer.app.data.local.entity.FolderEntity
@@ -35,6 +36,7 @@ import com.notebringer.app.data.pdf.PdfExportCoordinator
 import com.notebringer.app.data.pdf.PdfImportManager
 import com.notebringer.app.data.pdf.PdfImportProgress
 import com.notebringer.app.data.pdf.PdfImportResult
+import com.notebringer.app.data.repository.BranchRemovalOutcome
 import com.notebringer.app.data.repository.EditorRepository
 import com.notebringer.app.data.repository.FolderRepository
 import com.notebringer.app.data.repository.NoteRepository
@@ -42,6 +44,8 @@ import com.notebringer.app.data.repository.TagRepository
 import com.notebringer.app.data.security.NoteAuthOutcome
 import com.notebringer.app.data.security.NoteLockManager
 import com.notebringer.app.data.security.NoteLockSessionStore
+import com.notebringer.app.domain.model.BranchTreeBuilder
+import com.notebringer.app.domain.model.BranchTreeNode
 import com.notebringer.app.domain.model.DateGroupMapper
 import com.notebringer.app.domain.model.LibraryFilter
 import com.notebringer.app.domain.model.NoteHierarchyTreeBuilder
@@ -133,10 +137,19 @@ class LibraryViewModel @Inject constructor(
     }
 
     private val notesHierarchyCombinedFlow = combine(
-        noteRepository.observeActiveNoteHierarchy().map { NoteHierarchyTreeBuilder.buildTree(it) },
+        noteRepository.observeActiveNoteHierarchy(),
+        noteRepository.observeActiveBranches(),
         expandedNoteIdsFlow
-    ) { noteTree, expandedNoteIds ->
-        noteTree to expandedNoteIds
+    ) { allNotes, allBranches, expandedNoteIds ->
+        val legacyTree = NoteHierarchyTreeBuilder.buildTree(allNotes.filterNot { it.isFolder })
+        val branchTree = BranchTreeBuilder.buildTree(allNotes, allBranches)
+        HierarchyCombined(
+            legacyTree = legacyTree,
+            branchTree = branchTree,
+            allNotes = allNotes,
+            allBranches = allBranches,
+            expandedNoteIds = expandedNoteIds
+        )
     }
 
     private val trashCombinedFlow = combine(
@@ -194,7 +207,7 @@ class LibraryViewModel @Inject constructor(
         val prefs = core.prefs
         val (tree, flatFolders, expandedIds) = core.folderTriple
         val tags = core.tags
-        val (noteTree, expandedNoteIds) = core.noteHierarchyPair
+        val hierarchy = core.hierarchy
         val (trashedNotes, trashedFolders) = trashPair
 
         val breadcrumb = if (prefs.filter is LibraryFilter.Folder) {
@@ -202,6 +215,12 @@ class LibraryViewModel @Inject constructor(
         } else {
             emptyList()
         }
+        val branchBreadcrumb = if (prefs.filter is LibraryFilter.Branch) {
+            buildBranchBreadcrumb(prefs.filter.parentNoteId, hierarchy.allNotes, hierarchy.allBranches)
+        } else {
+            emptyList()
+        }
+        val cloneCounts = hierarchy.allBranches.groupingBy { it.noteId }.eachCount()
 
         val dateSections = if (prefs.sortOption == NoteSortOption.GROUP_BY_DATE) {
             DateGroupMapper.groupNotes(notes)
@@ -217,9 +236,14 @@ class LibraryViewModel @Inject constructor(
             folderTree = tree,
             flatFolders = flatFolders,
             expandedFolderIds = expandedIds,
-            noteHierarchyTree = noteTree,
-            expandedNoteIds = expandedNoteIds,
+            noteHierarchyTree = hierarchy.legacyTree,
+            branchTree = hierarchy.branchTree,
+            allActiveHierarchyNotes = hierarchy.allNotes,
+            allActiveBranches = hierarchy.allBranches,
+            cloneCountByNoteId = cloneCounts,
+            expandedNoteIds = hierarchy.expandedNoteIds,
             activeBreadcrumb = breadcrumb,
+            activeBranchBreadcrumb = branchBreadcrumb,
             allTags = tags,
             notes = notes,
             dateSections = dateSections,
@@ -276,6 +300,44 @@ class LibraryViewModel @Inject constructor(
         }
     }
 
+    fun toggleBranchExpanded(branchId: String, currentlyExpanded: Boolean) {
+        viewModelScope.launch {
+            noteRepository.setBranchExpanded(branchId, !currentlyExpanded)
+        }
+    }
+
+    fun cloneNoteToParent(noteId: String, targetParentNoteId: String?, prefix: String? = null) {
+        viewModelScope.launch {
+            val cloned = noteRepository.cloneNoteToParent(noteId, targetParentNoteId, prefix)
+            if (cloned != null) {
+                statusMessageFlow.value = "Note cloned in tree (edits stay synced)"
+            } else {
+                statusMessageFlow.value = "Already placed under that parent or would create a cycle"
+            }
+        }
+    }
+
+    fun moveBranch(branchId: String, targetParentNoteId: String?) {
+        viewModelScope.launch {
+            val moved = noteRepository.moveBranch(branchId, targetParentNoteId)
+            if (!moved) {
+                statusMessageFlow.value = "Cannot move into itself, a descendant, or a duplicate parent"
+            }
+        }
+    }
+
+    fun removeBranchOrTrashNote(branchId: String) {
+        viewModelScope.launch {
+            when (noteRepository.removeBranchOrTrashNote(branchId)) {
+                BranchRemovalOutcome.REMOVED_CLONE ->
+                    statusMessageFlow.value = "Removed clone from branch; note remains elsewhere"
+                BranchRemovalOutcome.MOVED_NOTE_TO_TRASH ->
+                    statusMessageFlow.value = "Moved to Trash"
+                BranchRemovalOutcome.NOT_FOUND -> Unit
+            }
+        }
+    }
+
     fun createNote(
         title: String,
         folderId: String?,
@@ -287,7 +349,9 @@ class LibraryViewModel @Inject constructor(
         onCreated: (NoteEntity) -> Unit
     ) {
         viewModelScope.launch {
-            val resolvedFolderId = folderId ?: if (parentNoteId == null) {
+            val currentBranchParent = (filterFlow.value as? LibraryFilter.Branch)?.parentNoteId
+            val effectiveParentId = parentNoteId ?: currentBranchParent
+            val resolvedFolderId = folderId ?: if (effectiveParentId == null) {
                 (filterFlow.value as? LibraryFilter.Folder)?.folderId
             } else {
                 null
@@ -295,14 +359,14 @@ class LibraryViewModel @Inject constructor(
             val created = noteRepository.createNote(
                 title = title,
                 folderId = resolvedFolderId,
-                parentNoteId = parentNoteId,
+                parentNoteId = effectiveParentId,
                 pageMode = pageMode,
                 pageSize = pageSize,
                 template = template,
                 paperTheme = paperTheme
             )
-            if (parentNoteId != null) {
-                expandedNoteIdsFlow.update { it + parentNoteId }
+            if (effectiveParentId != null) {
+                expandedNoteIdsFlow.update { it + effectiveParentId }
             }
             onCreated(created)
         }
@@ -411,6 +475,7 @@ class LibraryViewModel @Inject constructor(
         onImported: (NoteEntity) -> Unit
     ) {
         val targetFolderId = (filterFlow.value as? LibraryFilter.Folder)?.folderId
+            ?: (filterFlow.value as? LibraryFilter.Branch)?.parentNoteId
         viewModelScope.launch {
             val note = noteRepository.createNote(
                 title = "Scanned Document",
@@ -576,6 +641,7 @@ class LibraryViewModel @Inject constructor(
     ) {
         if (importJob?.isActive == true) return
         val targetFolderId = (filterFlow.value as? LibraryFilter.Folder)?.folderId
+            ?: (filterFlow.value as? LibraryFilter.Branch)?.parentNoteId
         importJob = viewModelScope.launch {
             pdfImportProgressFlow.value = PdfImportProgress(currentPage = 0, totalPages = 1)
             when (val res = pdfImportManager.importPdf(uri, targetFolderId) { prog ->
@@ -903,11 +969,31 @@ class LibraryViewModel @Inject constructor(
         return chain.reversed()
     }
 
+    private fun buildBranchBreadcrumb(
+        parentNoteId: String,
+        allNotes: List<NoteEntity>,
+        allBranches: List<BranchEntity>
+    ): List<NoteEntity> {
+        val notesById = allNotes.associateBy { it.id }
+        val target = notesById[parentNoteId] ?: return emptyList()
+        val paths = BranchTreeBuilder.getBreadcrumbPaths(parentNoteId, notesById, allBranches)
+        val firstAncestors = paths.firstOrNull().orEmpty().mapNotNull { notesById[it.noteId] }
+        return firstAncestors + target
+    }
+
+    private data class HierarchyCombined(
+        val legacyTree: List<com.notebringer.app.domain.model.NoteTreeNode>,
+        val branchTree: List<BranchTreeNode>,
+        val allNotes: List<NoteEntity>,
+        val allBranches: List<BranchEntity>,
+        val expandedNoteIds: Set<String>
+    )
+
     private data class CoreLibraryInputs(
         val prefs: LibraryPreferences,
         val folderTriple: Triple<List<com.notebringer.app.domain.model.FolderTreeNode>, List<FolderEntity>, Set<String>>,
         val tags: List<com.notebringer.app.data.local.entity.TagEntity>,
-        val noteHierarchyPair: Pair<List<com.notebringer.app.domain.model.NoteTreeNode>, Set<String>>
+        val hierarchy: HierarchyCombined
     )
 
     private data class LibraryPreferences(

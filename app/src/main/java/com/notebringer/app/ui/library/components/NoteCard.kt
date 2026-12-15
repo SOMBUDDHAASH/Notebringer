@@ -62,6 +62,7 @@ import java.util.Date
 fun NoteCard(
     item: NoteWithTags,
     isGridView: Boolean,
+    cloneCount: Int = 1,
     onOpen: () -> Unit,
     onRename: () -> Unit,
     onTogglePin: () -> Unit,
@@ -69,6 +70,7 @@ fun NoteCard(
     onToggleLock: () -> Unit,
     onMoveToFolder: () -> Unit,
     onCreateSubNote: () -> Unit = {},
+    onCloneNote: () -> Unit = {},
     onManageTags: () -> Unit,
     onExportToPdf: () -> Unit = {},
     onMoveToTrash: () -> Unit,
@@ -206,6 +208,13 @@ fun NoteCard(
                             }
                         )
                         DropdownMenuItem(
+                            text = { Text("Clone to...") },
+                            onClick = {
+                                menuExpanded = false
+                                onCloneNote()
+                            }
+                        )
+                        DropdownMenuItem(
                             text = { Text("Manage Tags") },
                             onClick = {
                                 menuExpanded = false
@@ -259,11 +268,30 @@ fun NoteCard(
             }
 
             Spacer(modifier = Modifier.height(6.dp))
-            Text(
-                text = formattedDate,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = formattedDate,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (cloneCount > 1) {
+                    Surface(
+                        shape = MaterialTheme.shapes.extraSmall,
+                        color = MaterialTheme.colorScheme.tertiaryContainer
+                    ) {
+                        Text(
+                            text = "Cloned ×$cloneCount",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+            }
 
             if (item.tags.isNotEmpty()) {
                 Spacer(modifier = Modifier.height(8.dp))

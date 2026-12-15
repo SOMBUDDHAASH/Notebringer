@@ -72,15 +72,16 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
-import com.notebringer.app.data.local.entity.NoteAttributeEntity
+import com.notebringer.app.data.local.entity.AttributeEntity
+import com.notebringer.app.data.local.entity.BranchEntity
 import com.notebringer.app.data.local.entity.NoteEntity
 import com.notebringer.app.data.local.entity.NoteRevisionEntity
 import com.notebringer.app.data.markdown.ActiveSlashQuery
 import com.notebringer.app.data.markdown.SlashCommandEngine
 import com.notebringer.app.data.markdown.SlashCommandId
+import com.notebringer.app.data.repository.BranchRemovalOutcome
 import com.notebringer.app.data.repository.NoteRepository
 import com.notebringer.app.data.repository.TagRepository
-import com.notebringer.app.domain.model.NoteHierarchyTreeBuilder
 import java.time.LocalDate
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -115,12 +116,13 @@ class EditorViewModel @Inject constructor(
 
     private val route = savedStateHandle.toRoute<EditorRoute>()
     val noteId: String = route.noteId
+    private val initialBranchId: String? = route.branchId
 
     private val historyManager = EditorHistoryManager()
     val canUndo: StateFlow<Boolean> = historyManager.canUndo
     val canRedo: StateFlow<Boolean> = historyManager.canRedo
 
-    private val _uiState = MutableStateFlow(EditorUiState())
+    private val _uiState = MutableStateFlow(EditorUiState(activeBranchId = initialBranchId))
     val uiState: StateFlow<EditorUiState> = _uiState.asStateFlow()
 
     /** Signals `EditorScreen` to scroll to a requested page index (e.g., from Page Sorter). */
@@ -215,31 +217,43 @@ class EditorViewModel @Inject constructor(
             }
             launch {
                 noteRepository.observeActiveNoteHierarchy().collectLatest { allNotes ->
-                    val byId = allNotes.associateBy { it.id }
-                    val breadcrumb = NoteHierarchyTreeBuilder.getAncestors(noteId, byId)
-                    val children = allNotes.filter { it.parentNoteId == noteId }
+                    _uiState.update { it.copy(allActiveNotes = allNotes) }
+                }
+            }
+            launch {
+                noteRepository.observeActiveBranches().collectLatest { allBranches ->
+                    _uiState.update { it.copy(allActiveBranches = allBranches) }
+                }
+            }
+            launch {
+                editorRepository.observeEditorPkmGraph(noteId, initialBranchId).collectLatest { pkm ->
+                    val notesById = _uiState.value.allActiveNotes.associateBy { it.id }
+                    val resolvedActiveBranchId = _uiState.value.activeBranchId
+                        ?.takeIf { id -> pkm.noteBranches.any { it.branchId == id } }
+                        ?: pkm.noteBranches.firstOrNull()?.branchId
+                    val selectedPath = pkm.breadcrumbPaths.firstOrNull { path ->
+                        path.lastOrNull()?.branchId == resolvedActiveBranchId
+                    } ?: pkm.breadcrumbPaths.firstOrNull().orEmpty()
+                    val ancestorEntities = selectedPath.mapNotNull { seg -> notesById[seg.noteId] }
+
                     _uiState.update {
                         it.copy(
-                            parentBreadcrumb = breadcrumb,
-                            childNotes = children,
-                            allActiveNotes = allNotes
+                            activeBranchId = resolvedActiveBranchId,
+                            parentBreadcrumb = ancestorEntities,
+                            breadcrumbPaths = pkm.breadcrumbPaths,
+                            childNotes = pkm.childNotes,
+                            noteBranches = pkm.noteBranches,
+                            resolvedAttributes = pkm.resolvedAttributes,
+                            backlinks = pkm.backlinks,
+                            attributes = pkm.resolvedAttributes.owned,
+                            effectiveVersioningLimit = pkm.effectiveVersioningLimit
                         )
                     }
                 }
             }
             launch {
-                editorRepository.observeBacklinks(noteId).collectLatest { links ->
-                    _uiState.update { it.copy(backlinks = links) }
-                }
-            }
-            launch {
                 editorRepository.observeRevisions(noteId).collectLatest { revisions ->
                     _uiState.update { it.copy(revisions = revisions) }
-                }
-            }
-            launch {
-                tagRepository.observeAttributesForNote(noteId).collectLatest { attrs ->
-                    _uiState.update { it.copy(attributes = attrs) }
                 }
             }
         }
@@ -253,6 +267,11 @@ class EditorViewModel @Inject constructor(
         if (noteWithPages == null) {
             _uiState.update { it.copy(isLoading = false) }
             return
+        }
+        if (noteWithPages.pages.isEmpty()) {
+            viewModelScope.launch {
+                editorRepository.ensureInitialPageIfEmpty(noteId)
+            }
         }
         val sortedPageContents = noteWithPages.pages.sortedBy { it.page.pageIndex }
         val sortedPages = sortedPageContents.map { it.page }
@@ -864,7 +883,9 @@ class EditorViewModel @Inject constructor(
                 if (targetNote.id == noteId) {
                     postStatusMessage("Already viewing \"$cleaned\"")
                 } else {
-                    _uiState.update { it.copy(navigateToNoteRequest = targetNote.id) }
+                    _uiState.update {
+                        it.copy(navigateToNoteRequest = NavigateToNoteRequest(targetNote.id, null))
+                    }
                 }
             } else {
                 _uiState.update { it.copy(pendingMissingWikiLinkTitle = cleaned) }
@@ -892,19 +913,20 @@ class EditorViewModel @Inject constructor(
             _uiState.update {
                 it.copy(
                     pendingMissingWikiLinkTitle = null,
-                    navigateToNoteRequest = created.id
+                    navigateToNoteRequest = NavigateToNoteRequest(created.id, null)
                 )
             }
         }
     }
 
-    fun openNoteViaNavigation(targetNoteId: String) {
+    fun openNoteViaNavigation(targetNoteId: String, branchId: String? = null) {
         if (targetNoteId == noteId) return
         flushPendingSaves()
         _uiState.update {
             it.copy(
                 showPageSettingsSheet = false,
-                navigateToNoteRequest = targetNoteId
+                showAttributesSheet = false,
+                navigateToNoteRequest = NavigateToNoteRequest(targetNoteId, branchId)
             )
         }
     }
@@ -927,7 +949,9 @@ class EditorViewModel @Inject constructor(
                 template = currentNote.defaultTemplate,
                 paperTheme = currentNote.paperTheme
             )
-            _uiState.update { it.copy(navigateToNoteRequest = created.id) }
+            _uiState.update {
+                it.copy(navigateToNoteRequest = NavigateToNoteRequest(created.id, null))
+            }
         }
     }
 
@@ -1028,18 +1052,83 @@ class EditorViewModel @Inject constructor(
         }
     }
 
-    fun upsertCustomAttribute(key: String, value: String) {
+    fun setShowAttributesSheet(show: Boolean) {
+        _uiState.update { it.copy(showAttributesSheet = show) }
+    }
+
+    fun setShowCloneNoteDialog(show: Boolean) {
+        _uiState.update { it.copy(showCloneNoteDialog = show) }
+    }
+
+    fun cycleBreadcrumbBranch() {
+        val branches = _uiState.value.noteBranches
+        if (branches.size <= 1) return
+        val curIdx = branches.indexOfFirst { it.branchId == _uiState.value.activeBranchId }
+        val nextBranch = branches[(curIdx + 1) % branches.size]
+        val paths = _uiState.value.breadcrumbPaths
+        val selectedPath = paths.firstOrNull { path ->
+            path.lastOrNull()?.branchId == nextBranch.branchId
+        } ?: paths.firstOrNull().orEmpty()
+        val notesById = _uiState.value.allActiveNotes.associateBy { it.id }
+        _uiState.update {
+            it.copy(
+                activeBranchId = nextBranch.branchId,
+                parentBreadcrumb = selectedPath.mapNotNull { seg -> notesById[seg.noteId] }
+            )
+        }
+    }
+
+    fun cloneCurrentNoteTo(targetParentNoteId: String?, prefix: String?) {
         viewModelScope.launch {
-            val saved = tagRepository.upsertNoteAttribute(noteId, key, value)
-            if (!saved) {
-                postStatusMessage("Attribute key and value cannot be empty")
+            val cloned = noteRepository.cloneNoteToParent(noteId, targetParentNoteId, prefix)
+            _uiState.update { it.copy(showCloneNoteDialog = false) }
+            if (cloned != null) {
+                postStatusMessage("Note cloned in tree (edits stay synced)")
+            } else {
+                postStatusMessage("Already placed under that parent or would create a cycle")
             }
+        }
+    }
+
+    fun removeBranchFromCurrentNote(branchId: String) {
+        viewModelScope.launch {
+            if (noteRepository.removeBranchOrTrashNote(branchId) == BranchRemovalOutcome.REMOVED_CLONE) {
+                postStatusMessage("Clone placement removed")
+            }
+        }
+    }
+
+    fun upsertCustomAttribute(key: String, value: String) {
+        upsertLabelAttribute(key, value, isInheritable = false)
+    }
+
+    fun upsertLabelAttribute(name: String, value: String, isInheritable: Boolean) {
+        viewModelScope.launch {
+            val saved = tagRepository.upsertLabelAttribute(noteId, name, value, isInheritable)
+            if (!saved) {
+                postStatusMessage("Label name cannot be empty")
+            }
+        }
+    }
+
+    fun addRelationAttribute(name: String, targetNoteId: String, isInheritable: Boolean) {
+        viewModelScope.launch {
+            val saved = tagRepository.addRelationAttribute(noteId, name, targetNoteId, isInheritable)
+            if (!saved) {
+                postStatusMessage("Invalid relation name or target note")
+            }
+        }
+    }
+
+    fun setAttributeInheritable(attributeId: String, isInheritable: Boolean) {
+        viewModelScope.launch {
+            tagRepository.setAttributeInheritable(noteId, attributeId, isInheritable)
         }
     }
 
     fun deleteCustomAttribute(attributeId: String) {
         viewModelScope.launch {
-            tagRepository.deleteNoteAttribute(noteId, attributeId)
+            tagRepository.deleteAttribute(noteId, attributeId)
         }
     }
 

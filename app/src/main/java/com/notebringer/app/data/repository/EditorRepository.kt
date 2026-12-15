@@ -8,12 +8,15 @@ import com.notebringer.app.data.ink.InkFileCodec
 import com.notebringer.app.data.ink.PersistedStroke
 import com.notebringer.app.data.ink.ThumbnailGenerator
 import com.notebringer.app.data.local.NotebringerDatabase
+import com.notebringer.app.data.local.dao.AttributeDao
+import com.notebringer.app.data.local.dao.BranchDao
 import com.notebringer.app.data.local.dao.ContentBlockDao
 import com.notebringer.app.data.local.dao.NoteDao
 import com.notebringer.app.data.local.dao.NoteLinkDao
 import com.notebringer.app.data.local.dao.NoteRevisionDao
 import com.notebringer.app.data.local.dao.PageDao
 import com.notebringer.app.data.local.dao.StrokeLayerDao
+import com.notebringer.app.data.local.entity.BranchEntity
 import com.notebringer.app.data.local.entity.ContentBlockEntity
 import com.notebringer.app.data.local.entity.NoteEntity
 import com.notebringer.app.data.local.entity.NoteLinkEntity
@@ -32,14 +35,29 @@ import com.notebringer.app.data.markdown.MarkdownMathParser
 import com.notebringer.app.data.pdf.NoteExportSnapshot
 import com.notebringer.app.data.pdf.PageExportSnapshot
 import com.notebringer.app.data.pdf.PdfBackgroundRenderer
+import com.notebringer.app.data.pkm.AttributeInheritanceResolver
+import com.notebringer.app.data.pkm.ResolvedBacklink
+import com.notebringer.app.data.pkm.ResolvedNoteAttributes
 import com.notebringer.app.data.pkm.RevisionHistoryPolicy
 import com.notebringer.app.data.pkm.RevisionSnapshotCodec
+import com.notebringer.app.domain.model.BranchBreadcrumbItem
+import com.notebringer.app.domain.model.BranchTreeBuilder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import javax.inject.Inject
 import javax.inject.Singleton
+
+data class EditorPkmGraph(
+    val resolvedAttributes: ResolvedNoteAttributes,
+    val backlinks: List<ResolvedBacklink>,
+    val noteBranches: List<BranchEntity>,
+    val breadcrumbPaths: List<List<BranchBreadcrumbItem>>,
+    val childNotes: List<NoteEntity>,
+    val effectiveVersioningLimit: Int
+)
 
 /**
  * Coordinates note/page Room transactions, `.ink` layer serialization, content block persistence,
@@ -55,6 +73,8 @@ class EditorRepository @Inject constructor(
     private val contentBlockDao: ContentBlockDao,
     private val noteLinkDao: NoteLinkDao,
     private val noteRevisionDao: NoteRevisionDao,
+    private val branchDao: BranchDao,
+    private val attributeDao: AttributeDao,
     private val vaultStorageManager: VaultStorageManager,
     private val inkFileCodec: InkFileCodec,
     private val thumbnailGenerator: ThumbnailGenerator,
@@ -68,6 +88,42 @@ class EditorRepository @Inject constructor(
 
     fun observeNoteWithPages(noteId: String): Flow<NoteWithPages?> =
         noteDao.observeNoteWithPages(noteId)
+
+    /**
+     * Lazily provisions Page 0 + Layer 0 when opening a promoted folder container note whose
+     * migration record started without pages.
+     */
+    suspend fun ensureInitialPageIfEmpty(noteId: String) {
+        val existingCount = pageDao.getPageCount(noteId)
+        if (existingCount > 0) return
+        val note = noteDao.getById(noteId) ?: return
+        val now = System.currentTimeMillis()
+        val pageId = newVaultId()
+        val layerId = newVaultId()
+        val firstPage = PageEntity(
+            id = pageId,
+            noteId = noteId,
+            pageIndex = 0,
+            widthPt = note.defaultPageSize.widthPt,
+            heightPt = note.defaultPageSize.heightPt,
+            updatedAt = now
+        )
+        val firstLayer = StrokeLayerEntity(
+            id = layerId,
+            pageId = pageId,
+            noteId = noteId,
+            layerOrder = 0,
+            fileRelativePath = vaultStorageManager.defaultStrokeLayerRelativePath(noteId, layerId),
+            updatedAt = now
+        )
+        vaultStorageManager.ensureNoteDirectory(noteId)
+        database.withTransaction {
+            if (pageDao.getPageCount(noteId) == 0) {
+                pageDao.upsert(firstPage)
+                strokeLayerDao.upsert(firstLayer)
+            }
+        }
+    }
 
     suspend fun loadPageStrokes(pageId: String, primaryLayer: StrokeLayerEntity?): List<PersistedStroke> {
         strokeCache.get(pageId)?.let { return it }
@@ -357,6 +413,54 @@ class EditorRepository @Inject constructor(
     fun observeRevisions(noteId: String): Flow<List<NoteRevisionEntity>> =
         noteRevisionDao.observeRevisionsForNote(noteId)
 
+    fun observeEditorPkmGraph(
+        noteId: String,
+        preferredBranchId: String? = null
+    ): Flow<EditorPkmGraph> = combine(
+        noteDao.observeActiveNoteHierarchy(),
+        branchDao.observeAllActiveBranches(),
+        attributeDao.observeAllAttributes(),
+        noteLinkDao.observeBacklinks(noteId)
+    ) { allNotes, allBranches, allAttributes, wikiLinkSources ->
+        val notesById = allNotes.associateBy { it.id }
+        val resolvedAttributes = AttributeInheritanceResolver.resolveForNote(
+            noteId = noteId,
+            notesById = notesById,
+            branches = allBranches,
+            attributes = allAttributes
+        )
+        val wikiSourceIds = wikiLinkSources.mapTo(HashSet()) { it.id }
+        val backlinks = AttributeInheritanceResolver.resolveBacklinks(
+            targetNoteId = noteId,
+            notesById = notesById,
+            wikiLinkSourceIds = wikiSourceIds,
+            allAttributes = allAttributes
+        )
+        val noteBranches = allBranches.filter { it.noteId == noteId }
+        val breadcrumbPaths = BranchTreeBuilder.getBreadcrumbPaths(
+            noteId = noteId,
+            notesById = notesById,
+            branches = allBranches,
+            preferredBranchId = preferredBranchId
+        )
+        val childIds = allBranches
+            .filter { it.parentNoteId == noteId }
+            .sortedBy { it.notePosition }
+            .map { it.noteId }
+            .distinct()
+        val childNotes = childIds.mapNotNull { notesById[it] }
+        val limit = AttributeInheritanceResolver.resolveVersioningLimit(resolvedAttributes)
+
+        EditorPkmGraph(
+            resolvedAttributes = resolvedAttributes,
+            backlinks = backlinks,
+            noteBranches = noteBranches,
+            breadcrumbPaths = breadcrumbPaths,
+            childNotes = childNotes,
+            effectiveVersioningLimit = limit
+        )
+    }
+
     suspend fun linkNotesDirectly(sourceNoteId: String, targetNoteId: String) {
         if (sourceNoteId == targetNoteId) return
         noteLinkDao.insertLinks(
@@ -390,6 +494,17 @@ class EditorRepository @Inject constructor(
         }
         if (!shouldCapture) return
 
+        val allNotes = noteDao.getAllActiveNotes().associateBy { it.id }
+        val allBranches = branchDao.getAllActiveBranches()
+        val allAttributes = attributeDao.getAllAttributes()
+        val resolvedAttrs = AttributeInheritanceResolver.resolveForNote(
+            noteId = noteId,
+            notesById = allNotes,
+            branches = allBranches,
+            attributes = allAttributes
+        )
+        val revisionLimit = AttributeInheritanceResolver.resolveVersioningLimit(resolvedAttrs)
+
         database.withTransaction {
             noteRevisionDao.insert(
                 NoteRevisionEntity(
@@ -400,7 +515,7 @@ class EditorRepository @Inject constructor(
                     createdAt = now
                 )
             )
-            noteRevisionDao.pruneOldRevisions(noteId, RevisionHistoryPolicy.MAX_REVISIONS_PER_NOTE)
+            noteRevisionDao.pruneOldRevisions(noteId, revisionLimit)
         }
     }
 

@@ -19,8 +19,8 @@ fun NotebringerNavHost(
     ) {
         composable<LibraryRoute> {
             LibraryScreen(
-                onOpenNote = { noteId ->
-                    navController.navigate(EditorRoute(noteId))
+                onOpenNote = { noteId, branchId ->
+                    navController.navigate(EditorRoute(noteId = noteId, branchId = branchId))
                 },
                 onOpenTrash = {
                     navController.navigate(TrashRoute)
@@ -35,8 +35,8 @@ fun NotebringerNavHost(
         composable<EditorRoute> {
             EditorScreen(
                 onBack = { navController.popBackStack() },
-                onOpenNote = { nextNoteId ->
-                    navController.navigate(EditorRoute(nextNoteId))
+                onOpenNote = { nextNoteId, nextBranchId ->
+                    navController.navigate(EditorRoute(noteId = nextNoteId, branchId = nextBranchId))
                 }
             )
         }
