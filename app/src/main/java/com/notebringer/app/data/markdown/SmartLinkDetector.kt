@@ -65,7 +65,8 @@ object SmartLinkDetector {
         .withResolverStyle(ResolverStyle.STRICT)
 
     private val fenceLineRegex = Regex("^\\s{0,3}(`{3,}|~{3,}).*$")
-    private val markdownLinkRegex = Regex("\\[[^\\]]+]\\((?:[^()\\s]|\\([^)]*\\))+\\)")
+    private val markdownLinkRegex = Regex("\\[[^\\]]+\\]\\((?:[^()\\s]|\\([^)]*\\))+\\)")
+    private val collapseWhitespaceRegex = Regex("\\s+")
 
     fun detect(
         text: String,
@@ -197,7 +198,7 @@ object SmartLinkDetector {
 
     private fun parseWrittenDate(normalized: String): LocalDate? =
         runCatching {
-            val cleaned = normalized.replace(Regex("\\s+"), " ").trim()
+            val cleaned = normalized.replace(collapseWhitespaceRegex, " ").trim()
             LocalDate.parse(cleaned, writtenMonthFormatter)
         }.getOrNull()
 

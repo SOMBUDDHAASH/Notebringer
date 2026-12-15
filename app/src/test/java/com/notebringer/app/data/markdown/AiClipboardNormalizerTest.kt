@@ -1,5 +1,8 @@
 package com.notebringer.app.data.markdown
 
+import com.notebringer.app.data.local.util.FtsQuerySanitizer
+import com.notebringer.app.data.pdf.PdfFilenameSanitizer
+import com.notebringer.app.data.pkm.TriliumDateResolver
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -93,6 +96,135 @@ class AiClipboardNormalizerTest {
         assertTrue(searchable.contains("IO M"))
         assertTrue(searchable.contains("Spec"))
         assertFalse(searchable.contains("\\overline"))
+    }
+
+    @Test
+    fun `toSearchablePlainText strips begin end matrix environments without failing`() {
+        val matrixMarkdown = """
+            Linear transform:
+            $$
+            \begin{bmatrix}
+            \alpha & 2 \\
+            \overline{\text{WR}} & \frac{\gamma}{4}
+            \end{bmatrix}
+            $$
+            with \begin{aligned} x_1 &= y_1 \end{aligned}
+        """.trimIndent()
+
+        val searchable = AiClipboardNormalizer.toSearchablePlainText(matrixMarkdown)
+
+        assertTrue(searchable.contains("Linear transform"))
+        assertTrue(searchable.contains("alpha"))
+        assertTrue(searchable.contains("WR"))
+        assertTrue(searchable.contains("gamma"))
+        assertTrue(searchable.contains("x 1"))
+        assertTrue(searchable.contains("y 1"))
+        assertFalse(searchable.contains("bmatrix"))
+        assertFalse(searchable.contains("aligned"))
+        assertFalse(searchable.contains("\\begin"))
+        assertFalse(searchable.contains("\\end"))
+        assertFalse(searchable.contains("\\frac"))
+        assertFalse(searchable.contains("\\overline"))
+    }
+
+    @Test
+    fun `all hoisted regex patterns across parsers escape braces and brackets for Android ICU`() {
+        val targets: List<Any> = listOf(
+            AiClipboardNormalizer,
+            MarkdownMathParser,
+            SmartLinkDetector,
+            FtsQuerySanitizer,
+            PdfFilenameSanitizer,
+            TriliumDateResolver
+        )
+        val collectedPatterns = mutableListOf<Pair<String, String>>()
+        for (target in targets) {
+            for (field in target::class.java.declaredFields) {
+                field.isAccessible = true
+                when (val value = field.get(target)) {
+                    is Regex -> collectedPatterns += "${target::class.java.simpleName}.${field.name}" to value.pattern
+                    is Iterable<*> -> value.forEachIndexed { idx, elem ->
+                        if (elem is Regex) {
+                            collectedPatterns += "${target::class.java.simpleName}.${field.name}[$idx]" to elem.pattern
+                        }
+                    }
+                }
+            }
+        }
+
+        // Sanity guard so reflection never silently collects zero patterns
+        assertTrue("Expected >= 25 patterns from AiClipboardNormalizer", collectedPatterns.count {
+            it.first.startsWith("AiClipboardNormalizer.")
+        } >= 25)
+
+        val violations = collectedPatterns.mapNotNull { (label, pattern) ->
+            findIcuRegexViolation(pattern)?.let { msg -> "$label -> $msg (pattern: $pattern)" }
+        }
+        assertTrue("Android ICU regex safety violations:\n${violations.joinToString("\n")}", violations.isEmpty())
+    }
+
+    private fun findIcuRegexViolation(pattern: String): String? {
+        var inCharClass = false
+        var charClassJustOpened = false
+        var i = 0
+        while (i < pattern.length) {
+            val ch = pattern[i]
+            if (ch == '\\') {
+                // Skip escaped token cleanly; allow \p{...} and \P{...} property blocks outside/inside
+                if (i + 1 < pattern.length && (pattern[i + 1] == 'p' || pattern[i + 1] == 'P') &&
+                    i + 2 < pattern.length && pattern[i + 2] == '{'
+                ) {
+                    val closeProp = pattern.indexOf('}', i + 3)
+                    if (closeProp == -1) return "unclosed Unicode property at index $i"
+                    i = closeProp + 1
+                    charClassJustOpened = false
+                    continue
+                }
+                i += 2
+                charClassJustOpened = false
+                continue
+            }
+
+            if (inCharClass) {
+                if (ch == '^' && charClassJustOpened) {
+                    charClassJustOpened = false
+                    i++
+                    continue
+                }
+                when (ch) {
+                    '[' -> return "unescaped '[' inside character class at index $i"
+                    '{' -> return "unescaped literal '{' inside character class at index $i"
+                    '}' -> return "unescaped literal '}' inside character class at index $i"
+                    ']' -> {
+                        inCharClass = false
+                    }
+                }
+                charClassJustOpened = false
+                i++
+                continue
+            }
+
+            when (ch) {
+                '[' -> {
+                    inCharClass = true
+                    charClassJustOpened = true
+                    i++
+                }
+                ']' -> return "unescaped literal ']' outside character class at index $i"
+                '{' -> {
+                    val quantifierMatch = VALID_QUANTIFIER_AT.matchAt(pattern, i)
+                        ?: return "unescaped literal '{' outside quantifier at index $i"
+                    i = quantifierMatch.range.last + 1
+                }
+                '}' -> return "unescaped literal '}' outside quantifier at index $i"
+                else -> i++
+            }
+        }
+        return if (inCharClass) "unclosed character class '['" else null
+    }
+
+    companion object {
+        private val VALID_QUANTIFIER_AT = Regex("\\{\\d+(?:,\\d*)?\\}")
     }
 
     @Test

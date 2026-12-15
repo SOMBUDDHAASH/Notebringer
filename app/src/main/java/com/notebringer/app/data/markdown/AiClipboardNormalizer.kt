@@ -20,6 +20,46 @@ object AiClipboardNormalizer {
     private const val MAX_HTML_CHARS = 250_000
 
     private val invisibleUnicodeRegex = Regex("[\u200B\u200C\u200D\uFEFF\u2060]")
+    private val collapseWhitespaceRegex = Regex("\\s+")
+    private val collapseBlankLinesRegex = Regex("\n{3,}")
+    private val searchableMarkdownLinkRegex = Regex("\\[([^\\]]+)\\]\\(([^)]+)\\)")
+    private val searchableLatexEnvRegex = Regex("\\\\(?:begin|end)\\{[^\\}]+\\}")
+    private val latexCommandRegex = Regex("\\\\([a-zA-Z]+)\\*?")
+    private val searchableCodeFenceRegex = Regex("```[a-zA-Z0-9_+-]*")
+    private val searchableStripPunctRegex = Regex("[`$\\\\\\{\\}()\\[\\]#>*|~_=^/]+")
+
+    private val htmlHeadingDetectRegex = Regex("<h[1-6]\\b", RegexOption.IGNORE_CASE)
+    private val plainHeadingDetectRegex = Regex("(?m)^#{1,6}\\s+")
+    private val dropNonContentTagsRegex = Regex("(?is)<(script|style|head)\\b[^>]*>.*?</\\1>")
+    private val katexDisplaySpanRegex = Regex(
+        "(?is)<span[^>]*class=[\"'][^\"']*katex-display[^\"']*[\"'][^>]*>.*?<annotation[^>]*encoding=[\"']application/x-tex[\"'][^>]*>(.*?)</annotation>.*?</span>\\s*</span>"
+    )
+    private val katexAnnotationRegex = Regex("(?is)<annotation[^>]*encoding=[\"']application/x-tex[\"'][^>]*>(.*?)</annotation>")
+    private val preCodeLangRegex = Regex(
+        "(?is)<pre[^>]*>\\s*<code(?:[^>]*class=[\"'][^\"']*language-([a-zA-Z0-9_+#-]+)[^\"']*[\"'])?[^>]*>(.*?)</code>\\s*</pre>"
+    )
+    private val preTagRegex = Regex("(?is)<pre[^>]*>(.*?)</pre>")
+    private val tableTagRegex = Regex("(?is)<table[^>]*>(.*?)</table>")
+    private val headingTagRegexes: List<Regex> = (1..6).map { level ->
+        Regex("(?is)<h$level\\b[^>]*>(.*?)</h$level>")
+    }
+    private val blockquoteTagRegex = Regex("(?is)<blockquote[^>]*>(.*?)</blockquote>")
+    private val hrTagRegex = Regex("(?is)<hr\\s*/?>")
+    private val brTagRegex = Regex("(?is)<br\\s*/?>")
+    private val pTagRegex = Regex("(?is)<p\\b[^>]*>(.*?)</p>")
+    private val blockContainerTagRegex = Regex("(?is)</?(?:div|section|article|main|span)[^>]*>")
+    private val tableRowTagRegex = Regex("(?is)<tr[^>]*>(.*?)</tr>")
+    private val tableCellTagRegex = Regex("(?is)<(th|td)\\b[^>]*>(.*?)</\\1>")
+    private val innerListTagRegex = Regex("(?is)<(ul|ol)\\b[^>]*>((?:(?!</?(?:ul|ol)\\b).)*)</\\1>")
+    private val listItemTagRegex = Regex("(?is)<li\\b[^>]*>(.*?)</li>")
+    private val anchorTagRegex = Regex("(?is)<a\\b[^>]*href=[\"']([^\"']+)[\"'][^>]*>(.*?)</a>")
+    private val inlineCodeTagRegex = Regex("(?is)<code\\b[^>]*>(.*?)</code>")
+    private val boldTagRegex = Regex("(?is)<(strong|b)\\b[^>]*>(.*?)</\\1>")
+    private val italicTagRegex = Regex("(?is)<(em|i)\\b[^>]*>(.*?)</\\1>")
+    private val strikeTagRegex = Regex("(?is)<(del|s)\\b[^>]*>(.*?)</\\1>")
+    private val anyHtmlTagRegex = Regex("<[^>]+>")
+    private val hexEntityRegex = Regex("&#x([0-9a-fA-F]+);")
+    private val decEntityRegex = Regex("&#(\\d+);")
 
     fun normalize(
         plainText: String?,
@@ -216,27 +256,30 @@ object AiClipboardNormalizer {
      */
     fun toSearchablePlainText(markdown: String): String {
         if (markdown.isBlank()) return ""
-        var text = cleanWhitespaceAndArtifacts(markdown)
+        return runCatching {
+            var text = cleanWhitespaceAndArtifacts(markdown)
 
-        // Replace Markdown links [label](url) -> label url
-        text = text.replace(Regex("\\[([^\\]]+)]\\(([^)]+)\\)"), "$1 $2")
+            // Replace Markdown links [label](url) -> label url
+            text = text.replace(searchableMarkdownLinkRegex, "$1 $2")
 
-        // Unwrap common LaTeX wrapper commands while keeping arguments
-        val latexCommandRegex = Regex("\\\\([a-zA-Z]+)\\*?")
-        text = text.replace(Regex("\\\\(?:begin|end)\\{[^}]+}"), " ")
-        text = text.replace(latexCommandRegex) { match ->
-            val cmd = match.groupValues[1]
-            if (cmd in GREEK_AND_SYMBOL_WORDS) " $cmd " else " "
+            // Unwrap common LaTeX wrapper commands while keeping arguments
+            text = text.replace(searchableLatexEnvRegex, " ")
+            text = text.replace(latexCommandRegex) { match ->
+                val cmd = match.groupValues[1]
+                if (cmd in GREEK_AND_SYMBOL_WORDS) " $cmd " else " "
+            }
+
+            // Remove Markdown/LaTeX structural punctuation while keeping letters, digits, underscores
+            text
+                .replace(searchableCodeFenceRegex, " ")
+                .replace(searchableStripPunctRegex, " ")
+                .replace(collapseWhitespaceRegex, " ")
+                .trim()
+        }.getOrElse {
+            cleanWhitespaceAndArtifacts(markdown)
+                .replace(collapseWhitespaceRegex, " ")
+                .trim()
         }
-
-        // Remove Markdown/LaTeX structural punctuation while keeping letters, digits, underscores
-        text = text
-            .replace(Regex("```[a-zA-Z0-9_+-]*"), " ")
-            .replace(Regex("[`$\\\\{}()\\[\\]#>*|~_=^/]+"), " ")
-            .replace(Regex("\\s+"), " ")
-            .trim()
-
-        return text
     }
 
     private fun shouldPreferHtmlConversion(plain: String, html: String): Boolean {
@@ -251,8 +294,8 @@ object AiClipboardNormalizer {
         val plainHasFences = plain.contains("```") || plain.contains("~~~")
         if (htmlHasPre && !plainHasFences) return true
 
-        val htmlHasHeading = Regex("<h[1-6]\\b", RegexOption.IGNORE_CASE).containsMatchIn(html)
-        val plainHasHeading = Regex("(?m)^#{1,6}\\s+").containsMatchIn(plain)
+        val htmlHasHeading = htmlHeadingDetectRegex.containsMatchIn(html)
+        val plainHasHeading = plainHeadingDetectRegex.containsMatchIn(plain)
         return htmlHasHeading && !plainHasHeading
     }
 
@@ -262,44 +305,42 @@ object AiClipboardNormalizer {
             .replace('\r', '\n')
 
         // Drop non-content style/script blocks
-        doc = doc.replace(Regex("(?is)<(script|style|head)\\b[^>]*>.*?</\\1>"), "")
+        doc = doc.replace(dropNonContentTagsRegex, "")
 
         // Prefer KaTeX TeX annotation if clipboard HTML embeds rendered KaTeX spans
-        doc = doc.replace(
-            Regex("(?is)<span[^>]*class=[\"'][^\"']*katex-display[^\"']*[\"'][^>]*>.*?<annotation[^>]*encoding=[\"']application/x-tex[\"'][^>]*>(.*?)</annotation>.*?</span>\\s*</span>")
-        ) { m -> "\n$$\n${decodeHtmlEntities(m.groupValues[1]).trim()}\n$$\n" }
-        doc = doc.replace(
-            Regex("(?is)<annotation[^>]*encoding=[\"']application/x-tex[\"'][^>]*>(.*?)</annotation>")
-        ) { m -> "\$${decodeHtmlEntities(m.groupValues[1]).trim()}\$" }
+        doc = doc.replace(katexDisplaySpanRegex) { m ->
+            "\n$$\n${decodeHtmlEntities(m.groupValues[1]).trim()}\n$$\n"
+        }
+        doc = doc.replace(katexAnnotationRegex) { m ->
+            "\$${decodeHtmlEntities(m.groupValues[1]).trim()}\$"
+        }
 
         // Code blocks <pre><code class="language-xx">...</code></pre>
-        doc = doc.replace(
-            Regex("(?is)<pre[^>]*>\\s*<code(?:[^>]*class=[\"'][^\"']*language-([a-zA-Z0-9_+#-]+)[^\"']*[\"'])?[^>]*>(.*?)</code>\\s*</pre>")
-        ) { m ->
+        doc = doc.replace(preCodeLangRegex) { m ->
             val lang = m.groupValues[1]
             val body = decodeHtmlEntities(stripAllTags(m.groupValues[2])).trim('\n')
             "\n```$lang\n$body\n```\n\n"
         }
-        doc = doc.replace(Regex("(?is)<pre[^>]*>(.*?)</pre>")) { m ->
+        doc = doc.replace(preTagRegex) { m ->
             val body = decodeHtmlEntities(stripAllTags(m.groupValues[1])).trim('\n')
             "\n```\n$body\n```\n\n"
         }
 
         // Tables
-        doc = doc.replace(Regex("(?is)<table[^>]*>(.*?)</table>")) { m ->
+        doc = doc.replace(tableTagRegex) { m ->
             convertHtmlTableToGfm(m.groupValues[1])
         }
 
         // Headings
-        for (level in 1..6) {
-            val prefix = "#".repeat(level)
-            doc = doc.replace(Regex("(?is)<h$level\\b[^>]*>(.*?)</h$level>")) { m ->
+        headingTagRegexes.forEachIndexed { idx, regex ->
+            val prefix = "#".repeat(idx + 1)
+            doc = doc.replace(regex) { m ->
                 "\n$prefix ${convertInlineHtml(m.groupValues[1]).trim()}\n\n"
             }
         }
 
         // Blockquotes
-        doc = doc.replace(Regex("(?is)<blockquote[^>]*>(.*?)</blockquote>")) { m ->
+        doc = doc.replace(blockquoteTagRegex) { m ->
             val inner = convertInlineHtml(m.groupValues[1]).trim()
             val quoted = inner.lines().joinToString("\n") { "> $it" }
             "\n$quoted\n\n"
@@ -309,25 +350,25 @@ object AiClipboardNormalizer {
         doc = convertHtmlLists(doc)
 
         // Horizontal rules & breaks
-        doc = doc.replace(Regex("(?is)<hr\\s*/?>"), "\n---\n\n")
-        doc = doc.replace(Regex("(?is)<br\\s*/?>"), "\n")
+        doc = doc.replace(hrTagRegex, "\n---\n\n")
+        doc = doc.replace(brTagRegex, "\n")
 
         // Paragraphs & divs
-        doc = doc.replace(Regex("(?is)<p\\b[^>]*>(.*?)</p>")) { m ->
+        doc = doc.replace(pTagRegex) { m ->
             "${convertInlineHtml(m.groupValues[1]).trim()}\n\n"
         }
-        doc = doc.replace(Regex("(?is)</?(?:div|section|article|main|span)[^>]*>"), "\n")
+        doc = doc.replace(blockContainerTagRegex, "\n")
 
         doc = convertInlineHtml(doc)
         doc = stripAllTags(doc)
         doc = decodeHtmlEntities(doc)
 
-        return doc.replace(Regex("\n{3,}"), "\n\n").trim()
+        return doc.replace(collapseBlankLinesRegex, "\n\n").trim()
     }
 
     private fun convertHtmlTableToGfm(tableHtml: String): String {
-        val rows = Regex("(?is)<tr[^>]*>(.*?)</tr>").findAll(tableHtml).map { rowMatch ->
-            Regex("(?is)<(th|td)\\b[^>]*>(.*?)</\\1>").findAll(rowMatch.groupValues[1]).map { cell ->
+        val rows = tableRowTagRegex.findAll(tableHtml).map { rowMatch ->
+            tableCellTagRegex.findAll(rowMatch.groupValues[1]).map { cell ->
                 convertInlineHtml(stripAllTags(cell.groupValues[2]))
                     .replace('\n', ' ')
                     .replace("|", "\\|")
@@ -363,14 +404,13 @@ object AiClipboardNormalizer {
     private fun convertHtmlLists(input: String): String {
         var doc = input
         // Replace innermost lists first so nested lists render with proper indentation
-        val innerListRegex = Regex("(?is)<(ul|ol)\\b[^>]*>((?:(?!</?(?:ul|ol)\\b).)*)</\\1>")
         var guard = 0
-        while (guard++ < 12 && innerListRegex.containsMatchIn(doc)) {
-            doc = innerListRegex.replace(doc) { match ->
+        while (guard++ < 12 && innerListTagRegex.containsMatchIn(doc)) {
+            doc = innerListTagRegex.replace(doc) { match ->
                 val isOrdered = match.groupValues[1].equals("ol", ignoreCase = true)
                 val body = match.groupValues[2]
                 var index = 1
-                val items = Regex("(?is)<li\\b[^>]*>(.*?)</li>").findAll(body).map { li ->
+                val items = listItemTagRegex.findAll(body).map { li ->
                     val rawItem = convertInlineHtml(li.groupValues[1]).trim()
                     val lines = rawItem.lines()
                     val bullet = if (isOrdered) "${index++}. " else "- "
@@ -389,28 +429,28 @@ object AiClipboardNormalizer {
 
     private fun convertInlineHtml(html: String): String {
         var out = html
-        out = out.replace(Regex("(?is)<a\\b[^>]*href=[\"']([^\"']+)[\"'][^>]*>(.*?)</a>")) { m ->
+        out = out.replace(anchorTagRegex) { m ->
             val href = decodeHtmlEntities(m.groupValues[1]).trim()
             val label = stripAllTags(m.groupValues[2]).trim().ifEmpty { href }
             "[$label]($href)"
         }
-        out = out.replace(Regex("(?is)<code\\b[^>]*>(.*?)</code>")) { m ->
+        out = out.replace(inlineCodeTagRegex) { m ->
             "`${decodeHtmlEntities(stripAllTags(m.groupValues[1])).trim()}`"
         }
-        out = out.replace(Regex("(?is)<(strong|b)\\b[^>]*>(.*?)</\\1>")) { m ->
+        out = out.replace(boldTagRegex) { m ->
             "**${m.groupValues[2].trim()}**"
         }
-        out = out.replace(Regex("(?is)<(em|i)\\b[^>]*>(.*?)</\\1>")) { m ->
+        out = out.replace(italicTagRegex) { m ->
             "*${m.groupValues[2].trim()}*"
         }
-        out = out.replace(Regex("(?is)<(del|s)\\b[^>]*>(.*?)</\\1>")) { m ->
+        out = out.replace(strikeTagRegex) { m ->
             "~~${m.groupValues[2].trim()}~~"
         }
         return out
     }
 
     private fun stripAllTags(input: String): String =
-        input.replace(Regex("<[^>]+>"), "")
+        input.replace(anyHtmlTagRegex, "")
 
     private fun decodeHtmlEntities(input: String): String {
         var s = input
@@ -421,11 +461,11 @@ object AiClipboardNormalizer {
             .replace("&quot;", "\"")
             .replace("&#39;", "'")
             .replace("&apos;", "'")
-        s = Regex("&#x([0-9a-fA-F]+);").replace(s) { m ->
+        s = hexEntityRegex.replace(s) { m ->
             val code = m.groupValues[1].toIntOrNull(16)
             if (code != null && code in 1..0x10FFFF) String(Character.toChars(code)) else m.value
         }
-        s = Regex("&#(\\d+);").replace(s) { m ->
+        s = decEntityRegex.replace(s) { m ->
             val code = m.groupValues[1].toIntOrNull()
             if (code != null && code in 1..0x10FFFF) String(Character.toChars(code)) else m.value
         }

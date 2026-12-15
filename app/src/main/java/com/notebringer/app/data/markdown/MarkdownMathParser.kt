@@ -47,10 +47,13 @@ object MarkdownMathParser {
     private const val MAX_AST_DEPTH = 32
     private const val MAX_INLINE_DEPTH = 16
 
-    private val taskItemRegex = Regex("^(\\s*)[-*+]\\s+\\[([ xX])]\\s*(.*)$")
+    private val taskItemRegex = Regex("^(\\s*)[-*+]\\s+\\[([ xX])\\]\\s*(.*)$")
     private val autoLinkRegex = Regex("https?://[^\\s<>\\[\\]\"']+")
     private val wikiLinkRegex = Regex("\\[\\[([^\\]\\[\\r\\n]{1,120})\\]\\]")
     private val htmlBrRegex = Regex("(?i)<br\\s*/?>")
+    private val whitespaceRegex = Regex("\\s+")
+    private val htmlTagRegex = Regex("<[^>]+>")
+    private val multiLetterWordRegex = Regex("[A-Za-z]{2,}")
 
     private val parser: Parser = Parser.builder()
         .extensions(
@@ -223,7 +226,7 @@ object MarkdownMathParser {
             }
             is FencedCodeBlock -> {
                 val lang = node.info.orEmpty().trim()
-                    .split(Regex("\\s+"))
+                    .split(whitespaceRegex)
                     .firstOrNull()
                     .orEmpty()
                 out += MarkdownBlock.CodeBlock(
@@ -269,7 +272,7 @@ object MarkdownMathParser {
             is HtmlBlock -> {
                 val raw = node.literal.orEmpty().trim()
                 if (raw.isNotEmpty() && !htmlBrRegex.matches(raw)) {
-                    val plain = raw.replace(Regex("<[^>]+>"), "").trim()
+                    val plain = raw.replace(htmlTagRegex, "").trim()
                     if (plain.isNotEmpty()) {
                         out += MarkdownBlock.Paragraph(listOf(MarkdownInline.Text(plain)))
                     }
@@ -936,7 +939,7 @@ object MarkdownMathParser {
                 rawBetween.endsWith(" ") &&
                 rawBetween.firstOrNull()?.isDigit() == true &&
                 !value.contains('\\') &&
-                Regex("[A-Za-z]{2,}").findAll(value).count() >= 2
+                multiLetterWordRegex.findAll(value).count() >= 2
             ) {
                 return false
             }
@@ -946,7 +949,7 @@ object MarkdownMathParser {
         if (rawBetween.any { it.isWhitespace() }) {
             return false
         }
-        val words = Regex("[A-Za-z]{2,}").findAll(value).count()
+        val words = multiLetterWordRegex.findAll(value).count()
         return words <= 1
     }
 }
