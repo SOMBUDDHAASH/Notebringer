@@ -20,6 +20,11 @@ object TagsCacheBuilder {
         for (attr in attributes) {
             if (attr.type != AttributeType.LABEL) continue
             val k = attr.name.trim().removePrefix("#")
+            if (k.equals("savedSearch", ignoreCase = true) ||
+                k.equals("searchString", ignoreCase = true)
+            ) {
+                continue
+            }
             val v = attr.value.trim()
             if (k.isNotEmpty() && v.isNotEmpty()) {
                 parts += "$k=$v"

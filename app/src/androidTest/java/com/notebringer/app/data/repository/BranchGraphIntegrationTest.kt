@@ -66,6 +66,7 @@ class BranchGraphIntegrationTest {
             strokeLayerDao = database.strokeLayerDao(),
             folderDao = database.folderDao(),
             branchDao = database.branchDao(),
+            attributeDao = database.attributeDao(),
             tagsCacheSyncHelper = tagsCacheSyncHelper,
             vaultStorageManager = storageManager,
             pdfBackgroundRenderer = pdfRenderer,

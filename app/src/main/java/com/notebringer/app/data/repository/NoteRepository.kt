@@ -3,11 +3,14 @@ package com.notebringer.app.data.repository
 import androidx.room.withTransaction
 import com.notebringer.app.data.backup.VaultMutationCoordinator
 import com.notebringer.app.data.local.NotebringerDatabase
+import com.notebringer.app.data.local.dao.AttributeDao
 import com.notebringer.app.data.local.dao.BranchDao
 import com.notebringer.app.data.local.dao.FolderDao
 import com.notebringer.app.data.local.dao.NoteDao
 import com.notebringer.app.data.local.dao.PageDao
 import com.notebringer.app.data.local.dao.StrokeLayerDao
+import com.notebringer.app.data.local.entity.AttributeEntity
+import com.notebringer.app.data.local.entity.AttributeType
 import com.notebringer.app.data.local.entity.BranchEntity
 import com.notebringer.app.data.local.entity.NoteEntity
 import com.notebringer.app.data.local.entity.NoteSortOption
@@ -23,12 +26,25 @@ import com.notebringer.app.data.local.entity.newVaultId
 import com.notebringer.app.data.local.storage.VaultStorageManager
 import com.notebringer.app.data.local.util.FtsQuerySanitizer
 import com.notebringer.app.data.pdf.PdfBackgroundRenderer
+import com.notebringer.app.data.pkm.SavedSearchHelper
+import com.notebringer.app.data.pkm.TriliumSearchEngine
+import com.notebringer.app.data.pkm.TriliumSearchParser
 import com.notebringer.app.domain.model.BranchTreeBuilder
 import com.notebringer.app.domain.model.LibraryFilter
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import javax.inject.Inject
 import javax.inject.Singleton
+
+data class LibraryQueryResult(
+    val notes: List<NoteWithTags>,
+    val parseHint: String? = null,
+    val activeSavedSearchQuery: String? = null,
+    val activeSavedSearchTitle: String? = null
+)
 
 enum class BranchRemovalOutcome {
     REMOVED_CLONE,
@@ -44,6 +60,7 @@ class NoteRepository @Inject constructor(
     private val strokeLayerDao: StrokeLayerDao,
     private val folderDao: FolderDao,
     private val branchDao: BranchDao,
+    private val attributeDao: AttributeDao,
     private val tagsCacheSyncHelper: TagsCacheSyncHelper,
     private val vaultStorageManager: VaultStorageManager,
     private val pdfBackgroundRenderer: PdfBackgroundRenderer,
@@ -53,21 +70,103 @@ class NoteRepository @Inject constructor(
         filter: LibraryFilter,
         searchQuery: String,
         sortOption: NoteSortOption
-    ): Flow<List<NoteWithTags>> {
-        val sanitizedQuery = FtsQuerySanitizer.toPrefixQuery(searchQuery)
-        val sourceFlow = if (sanitizedQuery != null) {
-            noteDao.searchUnlockedNotes(sanitizedQuery)
-        } else {
-            when (filter) {
-                LibraryFilter.AllNotes -> noteDao.observeAllActiveNotes()
-                LibraryFilter.Uncategorized -> noteDao.observeNotesInFolder(null)
-                LibraryFilter.Favorites -> noteDao.observeFavoriteNotes()
-                is LibraryFilter.Folder -> noteDao.observeNotesInFolder(filter.folderId)
-                is LibraryFilter.Branch -> noteDao.observeDirectBranchChildNotes(filter.parentNoteId)
-                is LibraryFilter.Tag -> noteDao.observeNotesByTag(filter.tagId)
+    ): Flow<List<NoteWithTags>> =
+        observeNotesWithMetadata(filter, searchQuery, sortOption).map { it.notes }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun observeNotesWithMetadata(
+        filter: LibraryFilter,
+        searchQuery: String,
+        sortOption: NoteSortOption
+    ): Flow<LibraryQueryResult> {
+        if (searchQuery.isNotBlank()) {
+            return observeTriliumSearch(
+                rawQuery = searchQuery,
+                sortOption = sortOption,
+                excludeNoteId = (filter as? LibraryFilter.SavedSearch)?.savedSearchNoteId,
+                savedSearchTitle = null
+            )
+        }
+        if (filter is LibraryFilter.SavedSearch) {
+            return combine(
+                noteDao.observeActiveNoteHierarchy(),
+                attributeDao.observeAttributesForNote(filter.savedSearchNoteId)
+            ) { allActive, ownedAttrs ->
+                val searchNote = allActive.firstOrNull { it.id == filter.savedSearchNoteId }
+                val storedQuery = SavedSearchHelper.getSavedSearchQuery(filter.savedSearchNoteId, ownedAttrs)
+                    ?: ""
+                searchNote?.title to storedQuery
+            }.flatMapLatest { (title, storedQuery) ->
+                if (storedQuery.isBlank()) {
+                    kotlinx.coroutines.flow.flowOf(
+                        LibraryQueryResult(
+                            notes = emptyList(),
+                            parseHint = null,
+                            activeSavedSearchQuery = "",
+                            activeSavedSearchTitle = title ?: "Saved Search"
+                        )
+                    )
+                } else {
+                    observeTriliumSearch(
+                        rawQuery = storedQuery,
+                        sortOption = sortOption,
+                        excludeNoteId = filter.savedSearchNoteId,
+                        savedSearchTitle = title ?: "Saved Search"
+                    )
+                }
             }
         }
-        return sourceFlow.map { list -> sortNotes(list, sortOption) }
+
+        val sourceFlow = when (filter) {
+            LibraryFilter.AllNotes -> noteDao.observeAllActiveNotes()
+            LibraryFilter.Uncategorized -> noteDao.observeNotesInFolder(null)
+            LibraryFilter.Favorites -> noteDao.observeFavoriteNotes()
+            is LibraryFilter.Folder -> noteDao.observeNotesInFolder(filter.folderId)
+            is LibraryFilter.Branch -> noteDao.observeDirectBranchChildNotes(filter.parentNoteId)
+            is LibraryFilter.Tag -> noteDao.observeNotesByTag(filter.tagId)
+            is LibraryFilter.SavedSearch -> noteDao.observeAllActiveNotes()
+        }
+        return sourceFlow.map { list ->
+            LibraryQueryResult(notes = sortNotes(list, sortOption))
+        }
+    }
+
+    private fun observeTriliumSearch(
+        rawQuery: String,
+        sortOption: NoteSortOption,
+        excludeNoteId: String?,
+        savedSearchTitle: String?
+    ): Flow<LibraryQueryResult> {
+        val parseResult = TriliumSearchParser.parse(rawQuery)
+        val preFilterQuery = parseResult.requiredPositiveFtsTerms
+            .takeIf { it.isNotEmpty() }
+            ?.let { terms -> FtsQuerySanitizer.toPrefixQuery(terms.joinToString(" ")) }
+        val candidateFlow = if (preFilterQuery != null) {
+            noteDao.searchUnlockedNotes(preFilterQuery)
+        } else {
+            noteDao.observeAllActiveUnlockedNotes()
+        }
+        return combine(
+            candidateFlow,
+            noteDao.observeActiveNoteHierarchy(),
+            branchDao.observeAllActiveBranches(),
+            attributeDao.observeAllAttributes()
+        ) { candidates, allActiveNotes, allActiveBranches, allAttributes ->
+            val evaluated = TriliumSearchEngine.evaluateParsed(
+                candidates = candidates,
+                allActiveNotes = allActiveNotes,
+                allActiveBranches = allActiveBranches,
+                allAttributes = allAttributes,
+                parseResult = parseResult,
+                excludeNoteId = excludeNoteId
+            )
+            LibraryQueryResult(
+                notes = sortNotes(evaluated, sortOption),
+                parseHint = parseResult.primaryHint,
+                activeSavedSearchQuery = if (savedSearchTitle != null) rawQuery else null,
+                activeSavedSearchTitle = savedSearchTitle
+            )
+        }
     }
 
     fun observeTrashedNotes(): Flow<List<NoteWithTags>> =
@@ -168,6 +267,152 @@ class NoteRepository @Inject constructor(
         }
         note
     }
+
+    suspend fun createSavedSearchNote(
+        title: String,
+        searchQuery: String,
+        parentNoteId: String? = null
+    ): NoteEntity = vaultMutationCoordinator.withVaultWriteLock {
+        val now = System.currentTimeMillis()
+        val trimmedQuery = searchQuery.trim()
+        val resolvedTitle = title.trim().ifEmpty {
+            trimmedQuery.take(36).ifEmpty { "Saved Search" }
+        }
+        val noteId = newVaultId()
+        val pageId = newVaultId()
+        val layerId = newVaultId()
+
+        val note = NoteEntity(
+            id = noteId,
+            folderId = null,
+            parentNoteId = null,
+            isFolder = false,
+            title = resolvedTitle,
+            pageMode = PageMode.PAGED,
+            defaultPageSize = PageSize.A4,
+            defaultTemplate = PaperTemplate.BLANK,
+            paperTheme = PaperTheme.SYSTEM,
+            createdAt = now,
+            updatedAt = now
+        )
+        val firstPage = PageEntity(
+            id = pageId,
+            noteId = noteId,
+            pageIndex = 0,
+            widthPt = PageSize.A4.widthPt,
+            heightPt = PageSize.A4.heightPt,
+            updatedAt = now
+        )
+        val firstLayer = StrokeLayerEntity(
+            id = layerId,
+            pageId = pageId,
+            noteId = noteId,
+            layerOrder = 0,
+            fileRelativePath = vaultStorageManager.defaultStrokeLayerRelativePath(noteId, layerId),
+            updatedAt = now
+        )
+
+        vaultStorageManager.ensureNoteDirectory(noteId)
+        database.withTransaction {
+            val validParentId = parentNoteId?.takeIf { pid ->
+                val p = noteDao.getById(pid)
+                p != null && !p.isTrashed
+            }
+            noteDao.upsert(note)
+            pageDao.upsert(firstPage)
+            strokeLayerDao.upsert(firstLayer)
+            val branchPos = if (validParentId == null) {
+                branchDao.nextRootPosition()
+            } else {
+                branchDao.nextChildPosition(validParentId)
+            }
+            branchDao.upsert(
+                BranchEntity(
+                    branchId = newVaultId(),
+                    noteId = noteId,
+                    parentNoteId = validParentId,
+                    notePosition = branchPos,
+                    isExpanded = true,
+                    createdAt = now,
+                    updatedAt = now
+                )
+            )
+            attributeDao.upsert(
+                AttributeEntity(
+                    id = newVaultId(),
+                    noteId = noteId,
+                    type = AttributeType.LABEL,
+                    name = SavedSearchHelper.SAVED_SEARCH_LABEL,
+                    value = "true",
+                    isInheritable = false,
+                    position = 0,
+                    createdAt = now
+                )
+            )
+            attributeDao.upsert(
+                AttributeEntity(
+                    id = newVaultId(),
+                    noteId = noteId,
+                    type = AttributeType.LABEL,
+                    name = SavedSearchHelper.SEARCH_STRING_LABEL,
+                    value = trimmedQuery,
+                    isInheritable = false,
+                    position = 1,
+                    createdAt = now
+                )
+            )
+            tagsCacheSyncHelper.syncSubtree(noteId)
+        }
+        note
+    }
+
+    suspend fun updateSavedSearchQuery(noteId: String, rawQuery: String): Boolean =
+        vaultMutationCoordinator.withVaultWriteLock {
+            database.withTransaction {
+                val note = noteDao.getById(noteId) ?: return@withTransaction false
+                if (note.isTrashed) return@withTransaction false
+                val now = System.currentTimeMillis()
+                val existingFlag = attributeDao.findByTypeAndName(
+                    noteId,
+                    AttributeType.LABEL,
+                    SavedSearchHelper.SAVED_SEARCH_LABEL
+                )
+                if (existingFlag == null) {
+                    attributeDao.upsert(
+                        AttributeEntity(
+                            id = newVaultId(),
+                            noteId = noteId,
+                            type = AttributeType.LABEL,
+                            name = SavedSearchHelper.SAVED_SEARCH_LABEL,
+                            value = "true",
+                            isInheritable = false,
+                            position = attributeDao.nextPositionForNote(noteId),
+                            createdAt = now
+                        )
+                    )
+                }
+                val existingQuery = attributeDao.findByTypeAndName(
+                    noteId,
+                    AttributeType.LABEL,
+                    SavedSearchHelper.SEARCH_STRING_LABEL
+                )
+                val queryEntity = existingQuery?.copy(value = rawQuery.trim())
+                    ?: AttributeEntity(
+                        id = newVaultId(),
+                        noteId = noteId,
+                        type = AttributeType.LABEL,
+                        name = SavedSearchHelper.SEARCH_STRING_LABEL,
+                        value = rawQuery.trim(),
+                        isInheritable = false,
+                        position = attributeDao.nextPositionForNote(noteId),
+                        createdAt = now
+                    )
+                attributeDao.upsert(queryEntity)
+                noteDao.touchUpdatedAt(noteId, now)
+                tagsCacheSyncHelper.syncSubtree(noteId)
+                true
+            }
+        }
 
     suspend fun cloneNoteToParent(
         noteId: String,

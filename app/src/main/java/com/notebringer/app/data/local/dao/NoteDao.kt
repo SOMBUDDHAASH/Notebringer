@@ -36,6 +36,16 @@ interface NoteDao {
     )
     fun observeAllActiveNotes(): Flow<List<NoteWithTags>>
 
+    @Transaction
+    @Query(
+        """
+        SELECT * FROM notes
+        WHERE is_trashed = 0 AND is_locked = 0 AND is_folder = 0
+        ORDER BY is_pinned DESC, updated_at DESC
+        """
+    )
+    fun observeAllActiveUnlockedNotes(): Flow<List<NoteWithTags>>
+
     @Query("SELECT * FROM notes")
     suspend fun getAllNotes(): List<NoteEntity>
 

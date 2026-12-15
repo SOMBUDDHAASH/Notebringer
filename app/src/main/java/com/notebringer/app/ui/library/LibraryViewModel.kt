@@ -36,9 +36,11 @@ import com.notebringer.app.data.pdf.PdfExportCoordinator
 import com.notebringer.app.data.pdf.PdfImportManager
 import com.notebringer.app.data.pdf.PdfImportProgress
 import com.notebringer.app.data.pdf.PdfImportResult
+import com.notebringer.app.data.pkm.SavedSearchHelper
 import com.notebringer.app.data.repository.BranchRemovalOutcome
 import com.notebringer.app.data.repository.EditorRepository
 import com.notebringer.app.data.repository.FolderRepository
+import com.notebringer.app.data.repository.LibraryQueryResult
 import com.notebringer.app.data.repository.NoteRepository
 import com.notebringer.app.data.repository.TagRepository
 import com.notebringer.app.data.security.NoteAuthOutcome
@@ -125,7 +127,7 @@ class LibraryViewModel @Inject constructor(
     }
 
     private val notesFlow = queryTriggerFlow.flatMapLatest { (filter, query, sort) ->
-        noteRepository.observeNotes(filter = filter, searchQuery = query, sortOption = sort)
+        noteRepository.observeNotesWithMetadata(filter = filter, searchQuery = query, sortOption = sort)
     }
 
     private val foldersCombinedFlow = combine(
@@ -139,15 +141,18 @@ class LibraryViewModel @Inject constructor(
     private val notesHierarchyCombinedFlow = combine(
         noteRepository.observeActiveNoteHierarchy(),
         noteRepository.observeActiveBranches(),
+        tagRepository.observeAllAttributes(),
         expandedNoteIdsFlow
-    ) { allNotes, allBranches, expandedNoteIds ->
+    ) { allNotes, allBranches, allAttributes, expandedNoteIds ->
         val legacyTree = NoteHierarchyTreeBuilder.buildTree(allNotes.filterNot { it.isFolder })
         val branchTree = BranchTreeBuilder.buildTree(allNotes, allBranches)
+        val savedSearchIds = SavedSearchHelper.collectSavedSearchNoteIds(allAttributes)
         HierarchyCombined(
             legacyTree = legacyTree,
             branchTree = branchTree,
             allNotes = allNotes,
             allBranches = allBranches,
+            savedSearchNoteIds = savedSearchIds,
             expandedNoteIds = expandedNoteIds
         )
     }
@@ -203,12 +208,13 @@ class LibraryViewModel @Inject constructor(
         trashCombinedFlow,
         pdfOpsFlow,
         backupStateFlow
-    ) { core, notes, trashPair, pdfOps, backupState ->
+    ) { core, queryResult: LibraryQueryResult, trashPair, pdfOps, backupState ->
         val prefs = core.prefs
         val (tree, flatFolders, expandedIds) = core.folderTriple
         val tags = core.tags
         val hierarchy = core.hierarchy
         val (trashedNotes, trashedFolders) = trashPair
+        val notes = queryResult.notes
 
         val breadcrumb = if (prefs.filter is LibraryFilter.Folder) {
             buildBreadcrumb(prefs.filter.folderId, flatFolders)
@@ -241,6 +247,10 @@ class LibraryViewModel @Inject constructor(
             allActiveHierarchyNotes = hierarchy.allNotes,
             allActiveBranches = hierarchy.allBranches,
             cloneCountByNoteId = cloneCounts,
+            savedSearchNoteIds = hierarchy.savedSearchNoteIds,
+            searchParseHint = queryResult.parseHint,
+            activeSavedSearchQuery = queryResult.activeSavedSearchQuery,
+            activeSavedSearchTitle = queryResult.activeSavedSearchTitle,
             expandedNoteIds = hierarchy.expandedNoteIds,
             activeBreadcrumb = breadcrumb,
             activeBranchBreadcrumb = branchBreadcrumb,
@@ -278,6 +288,41 @@ class LibraryViewModel @Inject constructor(
 
     fun updateSearchQuery(query: String) {
         searchQueryFlow.value = query
+    }
+
+    fun saveCurrentSearch(
+        title: String,
+        queryOverride: String? = null
+    ) {
+        val rawQuery = (queryOverride ?: searchQueryFlow.value).trim()
+        if (rawQuery.isEmpty()) return
+        val targetParentId = when (val f = filterFlow.value) {
+            is LibraryFilter.Branch -> f.parentNoteId
+            is LibraryFilter.Folder -> f.folderId
+            else -> null
+        }
+        viewModelScope.launch {
+            val saved = noteRepository.createSavedSearchNote(
+                title = title,
+                searchQuery = rawQuery,
+                parentNoteId = targetParentId
+            )
+            searchQueryFlow.value = ""
+            filterFlow.value = LibraryFilter.SavedSearch(saved.id)
+            statusMessageFlow.value = "Saved search \"${saved.title}\" created"
+        }
+    }
+
+    fun updateSavedSearchQuery(savedSearchNoteId: String, rawQuery: String) {
+        val trimmed = rawQuery.trim()
+        if (trimmed.isEmpty()) {
+            statusMessageFlow.value = "Saved search query cannot be empty"
+            return
+        }
+        viewModelScope.launch {
+            val ok = noteRepository.updateSavedSearchQuery(savedSearchNoteId, trimmed)
+            statusMessageFlow.value = if (ok) "Saved search query updated" else "Unable to update saved search"
+        }
     }
 
     fun selectSortOption(option: NoteSortOption) {
@@ -990,6 +1035,7 @@ class LibraryViewModel @Inject constructor(
         val branchTree: List<BranchTreeNode>,
         val allNotes: List<NoteEntity>,
         val allBranches: List<BranchEntity>,
+        val savedSearchNoteIds: Set<String>,
         val expandedNoteIds: Set<String>
     )
 

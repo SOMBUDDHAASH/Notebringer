@@ -37,6 +37,10 @@ data class LibraryUiState(
     val allActiveHierarchyNotes: List<NoteEntity> = emptyList(),
     val allActiveBranches: List<BranchEntity> = emptyList(),
     val cloneCountByNoteId: Map<String, Int> = emptyMap(),
+    val savedSearchNoteIds: Set<String> = emptySet(),
+    val searchParseHint: String? = null,
+    val activeSavedSearchQuery: String? = null,
+    val activeSavedSearchTitle: String? = null,
     val expandedNoteIds: Set<String> = emptySet(),
     val activeBreadcrumb: List<FolderEntity> = emptyList(),
     val activeBranchBreadcrumb: List<NoteEntity> = emptyList(),
@@ -74,6 +78,12 @@ data class LibraryUiState(
             filter is LibraryFilter.Tag -> {
                 val tag = allTags.firstOrNull { it.id == filter.tagId }
                 if (tag != null) "#${tag.name}" else "Tagged Notes"
+            }
+            filter is LibraryFilter.SavedSearch -> {
+                activeSavedSearchTitle
+                    ?: allActiveHierarchyNotes.firstOrNull { it.id == filter.savedSearchNoteId }
+                        ?.title?.ifBlank { "Saved Search" }
+                    ?: "Saved Search"
             }
             else -> "Library"
         }

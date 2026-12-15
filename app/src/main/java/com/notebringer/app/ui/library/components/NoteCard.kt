@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ManageSearch
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.Lock
@@ -63,7 +64,9 @@ fun NoteCard(
     item: NoteWithTags,
     isGridView: Boolean,
     cloneCount: Int = 1,
+    isSavedSearch: Boolean = false,
     onOpen: () -> Unit,
+    onOpenInEditor: () -> Unit = onOpen,
     onRename: () -> Unit,
     onTogglePin: () -> Unit,
     onToggleFavorite: () -> Unit,
@@ -95,6 +98,7 @@ fun NoteCard(
             if (isGridView) {
                 NotePreviewCover(
                     isLocked = note.isLocked,
+                    isSavedSearch = isSavedSearch,
                     hasPdf = note.sourcePdfRelativePath != null,
                     thumbnailRelativePath = note.thumbnailRelativePath,
                     updatedAt = note.updatedAt,
@@ -109,6 +113,16 @@ fun NoteCard(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                if (isSavedSearch) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Outlined.ManageSearch,
+                        contentDescription = "Saved search",
+                        tint = MaterialTheme.colorScheme.secondary,
+                        modifier = Modifier
+                            .padding(end = 6.dp)
+                            .size(18.dp)
+                    )
+                }
                 Text(
                     text = note.title,
                     style = MaterialTheme.typography.titleMedium,
@@ -165,6 +179,22 @@ fun NoteCard(
                         expanded = menuExpanded,
                         onDismissRequest = { menuExpanded = false }
                     ) {
+                        if (isSavedSearch) {
+                            DropdownMenuItem(
+                                text = { Text("Open Dynamic Results") },
+                                onClick = {
+                                    menuExpanded = false
+                                    onOpen()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Open in Editor") },
+                                onClick = {
+                                    menuExpanded = false
+                                    onOpenInEditor()
+                                }
+                            )
+                        }
                         DropdownMenuItem(
                             text = { Text("Rename") },
                             onClick = {
@@ -253,6 +283,8 @@ fun NoteCard(
                 Text(
                     text = if (note.isLocked) {
                         "Locked note preview hidden"
+                    } else if (isSavedSearch) {
+                        "Saved Search • Tap to view live matches"
                     } else {
                         note.plainTextCache.ifBlank {
                             "${note.defaultTemplate.displayName} • ${
@@ -333,6 +365,7 @@ fun NoteCard(
 @Composable
 private fun NotePreviewCover(
     isLocked: Boolean,
+    isSavedSearch: Boolean,
     hasPdf: Boolean,
     thumbnailRelativePath: String?,
     updatedAt: Long,
@@ -384,6 +417,27 @@ private fun NotePreviewCover(
                     text = "Preview Locked",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        } else if (isSavedSearch) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Outlined.ManageSearch,
+                    contentDescription = "Saved search",
+                    tint = MaterialTheme.colorScheme.secondary,
+                    modifier = Modifier.size(28.dp)
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "Saved Search",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.secondary
                 )
             }
         } else if (thumbFile != null && !thumbLoadFailed) {

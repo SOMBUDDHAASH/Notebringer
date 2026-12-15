@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ManageSearch
 import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Description
@@ -65,6 +66,7 @@ fun FolderSidebar(
     expandedFolderIds: Set<String>,
     flatFolders: List<FolderEntity> = emptyList(),
     branchTree: List<BranchTreeNode> = emptyList(),
+    savedSearchNoteIds: Set<String> = emptySet(),
     noteHierarchyTree: List<NoteTreeNode> = emptyList(),
     expandedNoteIds: Set<String> = emptySet(),
     trashCount: Int,
@@ -168,17 +170,20 @@ fun FolderSidebar(
                     }
                 } else {
                     items(visibleBranchNodes, key = { it.branch.branchId }) { node ->
+                        val isSavedSearch = node.note.id in savedSearchNoteIds
                         val isSelectedBranch = activeFilter == LibraryFilter.Branch(node.note.id) ||
-                            activeFilter == LibraryFilter.Folder(node.note.id)
+                            activeFilter == LibraryFilter.Folder(node.note.id) ||
+                            activeFilter == LibraryFilter.SavedSearch(node.note.id)
                         UnifiedBranchRow(
                             node = node,
                             folderColorArgb = folderColorMap[node.note.id],
+                            isSavedSearch = isSavedSearch,
                             isSelected = isSelectedBranch,
                             onPrimaryClick = {
-                                if (node.note.isFolder) {
-                                    onSelectFilter(LibraryFilter.Branch(node.note.id))
-                                } else {
-                                    onOpenNoteFromTree(node.note.id, node.branch.branchId)
+                                when {
+                                    isSavedSearch -> onSelectFilter(LibraryFilter.SavedSearch(node.note.id))
+                                    node.note.isFolder -> onSelectFilter(LibraryFilter.Branch(node.note.id))
+                                    else -> onOpenNoteFromTree(node.note.id, node.branch.branchId)
                                 }
                             },
                             onToggleExpand = {
@@ -256,6 +261,7 @@ private fun SidebarNavItem(
 private fun UnifiedBranchRow(
     node: BranchTreeNode,
     folderColorArgb: Int?,
+    isSavedSearch: Boolean,
     isSelected: Boolean,
     onPrimaryClick: () -> Unit,
     onToggleExpand: () -> Unit,
@@ -277,11 +283,13 @@ private fun UnifiedBranchRow(
     }
 
     val iconTint = when {
+        isSavedSearch -> MaterialTheme.colorScheme.secondary
         node.note.isFolder && folderColorArgb != null -> Color(folderColorArgb)
         node.note.isFolder -> MaterialTheme.colorScheme.primary
         else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
     val rowIcon = when {
+        isSavedSearch -> Icons.AutoMirrored.Outlined.ManageSearch
         node.note.isFolder -> Icons.Outlined.Folder
         !node.note.sourcePdfRelativePath.isNullOrBlank() -> Icons.Outlined.PictureAsPdf
         node.depth > 0 -> Icons.Outlined.SubdirectoryArrowRight

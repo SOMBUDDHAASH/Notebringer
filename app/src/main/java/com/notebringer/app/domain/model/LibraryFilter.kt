@@ -7,4 +7,5 @@ sealed interface LibraryFilter {
     data class Folder(val folderId: String) : LibraryFilter
     data class Branch(val parentNoteId: String) : LibraryFilter
     data class Tag(val tagId: String) : LibraryFilter
+    data class SavedSearch(val savedSearchNoteId: String) : LibraryFilter
 }

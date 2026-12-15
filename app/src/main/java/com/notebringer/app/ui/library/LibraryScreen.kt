@@ -30,14 +30,18 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ManageSearch
 import androidx.compose.material.icons.automirrored.outlined.Sort
 import androidx.compose.material.icons.automirrored.outlined.ViewList
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.BookmarkAdd
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.DocumentScanner
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.GridView
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Menu
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.PictureAsPdf
@@ -56,10 +60,12 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -202,6 +208,7 @@ fun LibraryScreen(
     var renamingTreeNote by remember { mutableStateOf<NoteEntity?>(null) }
     var taggingNoteId by remember { mutableStateOf<String?>(null) }
     var showCreateTagDialog by remember { mutableStateOf(false) }
+    var showSaveSearchDialog by remember { mutableStateOf(false) }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val usePersistentSidebar = maxWidth >= 840.dp
@@ -213,6 +220,7 @@ fun LibraryScreen(
                 expandedFolderIds = uiState.expandedFolderIds,
                 flatFolders = uiState.flatFolders,
                 branchTree = uiState.branchTree,
+                savedSearchNoteIds = uiState.savedSearchNoteIds,
                 noteHierarchyTree = uiState.noteHierarchyTree,
                 expandedNoteIds = uiState.expandedNoteIds,
                 trashCount = uiState.trashCount,
@@ -267,6 +275,8 @@ fun LibraryScreen(
                 onOpenDrawer = { coroutineScope.launch { drawerState.open() } },
                 onOpenTrash = onOpenTrash,
                 onSearchQueryChange = viewModel::updateSearchQuery,
+                onSaveCurrentSearchClick = { showSaveSearchDialog = true },
+                onUpdateSavedSearchQuery = viewModel::updateSavedSearchQuery,
                 onSelectSort = viewModel::selectSortOption,
                 onToggleGridView = viewModel::toggleGridView,
                 onSelectFilter = viewModel::selectFilter,
@@ -508,6 +518,18 @@ fun LibraryScreen(
         )
     }
 
+    if (showSaveSearchDialog) {
+        SaveSearchDialog(
+            initialTitle = uiState.searchQuery.trim().take(36),
+            initialQuery = uiState.searchQuery.trim(),
+            onDismiss = { showSaveSearchDialog = false },
+            onConfirm = { title, query ->
+                showSaveSearchDialog = false
+                viewModel.saveCurrentSearch(title = title, queryOverride = query)
+            }
+        )
+    }
+
     uiState.pdfImportProgress?.let { importProgress ->
         AlertDialog(
             onDismissRequest = {},
@@ -632,6 +654,8 @@ private fun LibraryMainPane(
     onOpenDrawer: () -> Unit,
     onOpenTrash: () -> Unit,
     onSearchQueryChange: (String) -> Unit,
+    onSaveCurrentSearchClick: () -> Unit,
+    onUpdateSavedSearchQuery: (noteId: String, newQuery: String) -> Unit,
     onSelectSort: (NoteSortOption) -> Unit,
     onToggleGridView: () -> Unit,
     onSelectFilter: (LibraryFilter) -> Unit,
@@ -770,12 +794,20 @@ private fun LibraryMainPane(
             OutlinedTextField(
                 value = uiState.searchQuery,
                 onValueChange = onSearchQueryChange,
-                placeholder = { Text("Search titles, Markdown/LaTeX, or tags…") },
+                placeholder = { Text("Search text, #label, ~relation, dateModified>=TODAY-7…") },
                 leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
                 trailingIcon = {
                     if (uiState.searchQuery.isNotEmpty()) {
-                        IconButton(onClick = { onSearchQueryChange("") }) {
-                            Icon(Icons.Outlined.Close, contentDescription = "Clear search")
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(onClick = onSaveCurrentSearchClick) {
+                                Icon(
+                                    imageVector = Icons.Outlined.BookmarkAdd,
+                                    contentDescription = "Save search"
+                                )
+                            }
+                            IconButton(onClick = { onSearchQueryChange("") }) {
+                                Icon(Icons.Outlined.Close, contentDescription = "Clear search")
+                            }
                         }
                     }
                 },
@@ -784,6 +816,44 @@ private fun LibraryMainPane(
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 6.dp)
             )
+
+            uiState.searchParseHint?.takeIf { uiState.searchQuery.isNotBlank() }?.let { hint ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Info,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.tertiary,
+                        modifier = Modifier.width(15.dp)
+                    )
+                    Text(
+                        text = hint,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.tertiary
+                    )
+                }
+            }
+
+            if (uiState.filter is LibraryFilter.SavedSearch && uiState.searchQuery.isBlank()) {
+                SavedSearchBanner(
+                    savedSearchNoteId = uiState.filter.savedSearchNoteId,
+                    title = uiState.activeSavedSearchTitle ?: "Saved Search",
+                    currentQuery = uiState.activeSavedSearchQuery.orEmpty(),
+                    parseHint = uiState.searchParseHint,
+                    matchCount = uiState.notes.size,
+                    onUpdateQuery = { newQuery ->
+                        onUpdateSavedSearchQuery(uiState.filter.savedSearchNoteId, newQuery)
+                    },
+                    onOpenSearchNote = { onOpenNote(uiState.filter.savedSearchNoteId) },
+                    onClearFilter = { onSelectFilter(LibraryFilter.AllNotes) },
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+                )
+            }
 
             if (uiState.filter is LibraryFilter.Branch && uiState.activeBranchBreadcrumb.isNotEmpty()) {
                 LazyRow(
@@ -846,9 +916,37 @@ private fun LibraryMainPane(
                 modifier = Modifier.padding(vertical = 4.dp)
             )
 
+            val renderNoteItem: @Composable (NoteWithTags, Boolean) -> Unit = { item, gridMode ->
+                val isSavedSearch = item.note.id in uiState.savedSearchNoteIds
+                NoteCard(
+                    item = item,
+                    isGridView = gridMode,
+                    cloneCount = uiState.cloneCountByNoteId[item.note.id] ?: 1,
+                    isSavedSearch = isSavedSearch,
+                    onOpen = {
+                        if (isSavedSearch) {
+                            onSelectFilter(LibraryFilter.SavedSearch(item.note.id))
+                        } else {
+                            onOpenNote(item.note.id)
+                        }
+                    },
+                    onOpenInEditor = { onOpenNote(item.note.id) },
+                    onRename = { onRenameNote(item) },
+                    onTogglePin = { onTogglePin(item) },
+                    onToggleFavorite = { onToggleFavorite(item) },
+                    onToggleLock = { onToggleLock(item) },
+                    onCreateSubNote = { onCreateSubNote(item) },
+                    onCloneNote = { onCloneNote(item) },
+                    onMoveToFolder = { onMoveNote(item) },
+                    onManageTags = { onManageNoteTags(item) },
+                    onExportToPdf = { onExportNote(item) },
+                    onMoveToTrash = { onTrashNote(item) }
+                )
+            }
+
             if (uiState.notes.isEmpty() && !uiState.isLoading) {
                 EmptyLibraryPlaceholder(
-                    isSearching = uiState.searchQuery.isNotBlank(),
+                    isSearching = uiState.searchQuery.isNotBlank() || uiState.filter is LibraryFilter.SavedSearch,
                     modifier = Modifier.weight(1f)
                 )
             } else if (uiState.isGridView) {
@@ -868,42 +966,12 @@ private fun LibraryMainPane(
                                 SectionHeader(label = section.bucket.label)
                             }
                             items(section.notes, key = { it.note.id }) { item ->
-                                NoteCard(
-                                    item = item,
-                                    isGridView = true,
-                                    cloneCount = uiState.cloneCountByNoteId[item.note.id] ?: 1,
-                                    onOpen = { onOpenNote(item.note.id) },
-                                    onRename = { onRenameNote(item) },
-                                    onTogglePin = { onTogglePin(item) },
-                                    onToggleFavorite = { onToggleFavorite(item) },
-                                    onToggleLock = { onToggleLock(item) },
-                                    onCreateSubNote = { onCreateSubNote(item) },
-                                    onCloneNote = { onCloneNote(item) },
-                                    onMoveToFolder = { onMoveNote(item) },
-                                    onManageTags = { onManageNoteTags(item) },
-                                    onExportToPdf = { onExportNote(item) },
-                                    onMoveToTrash = { onTrashNote(item) }
-                                )
+                                renderNoteItem(item, true)
                             }
                         }
                     } else {
                         items(uiState.notes, key = { it.note.id }) { item ->
-                            NoteCard(
-                                item = item,
-                                isGridView = true,
-                                cloneCount = uiState.cloneCountByNoteId[item.note.id] ?: 1,
-                                onOpen = { onOpenNote(item.note.id) },
-                                onRename = { onRenameNote(item) },
-                                onTogglePin = { onTogglePin(item) },
-                                onToggleFavorite = { onToggleFavorite(item) },
-                                onToggleLock = { onToggleLock(item) },
-                                onCreateSubNote = { onCreateSubNote(item) },
-                                onCloneNote = { onCloneNote(item) },
-                                onMoveToFolder = { onMoveNote(item) },
-                                onManageTags = { onManageNoteTags(item) },
-                                onExportToPdf = { onExportNote(item) },
-                                onMoveToTrash = { onTrashNote(item) }
-                            )
+                            renderNoteItem(item, true)
                         }
                     }
                 }
@@ -919,42 +987,12 @@ private fun LibraryMainPane(
                                 SectionHeader(label = section.bucket.label)
                             }
                             items(section.notes, key = { it.note.id }) { item ->
-                                NoteCard(
-                                    item = item,
-                                    isGridView = false,
-                                    cloneCount = uiState.cloneCountByNoteId[item.note.id] ?: 1,
-                                    onOpen = { onOpenNote(item.note.id) },
-                                    onRename = { onRenameNote(item) },
-                                    onTogglePin = { onTogglePin(item) },
-                                    onToggleFavorite = { onToggleFavorite(item) },
-                                    onToggleLock = { onToggleLock(item) },
-                                    onCreateSubNote = { onCreateSubNote(item) },
-                                    onCloneNote = { onCloneNote(item) },
-                                    onMoveToFolder = { onMoveNote(item) },
-                                    onManageTags = { onManageNoteTags(item) },
-                                    onExportToPdf = { onExportNote(item) },
-                                    onMoveToTrash = { onTrashNote(item) }
-                                )
+                                renderNoteItem(item, false)
                             }
                         }
                     } else {
                         items(uiState.notes, key = { it.note.id }) { item ->
-                            NoteCard(
-                                item = item,
-                                isGridView = false,
-                                cloneCount = uiState.cloneCountByNoteId[item.note.id] ?: 1,
-                                onOpen = { onOpenNote(item.note.id) },
-                                onRename = { onRenameNote(item) },
-                                onTogglePin = { onTogglePin(item) },
-                                onToggleFavorite = { onToggleFavorite(item) },
-                                onToggleLock = { onToggleLock(item) },
-                                onCreateSubNote = { onCreateSubNote(item) },
-                                onCloneNote = { onCloneNote(item) },
-                                onMoveToFolder = { onMoveNote(item) },
-                                onManageTags = { onManageNoteTags(item) },
-                                onExportToPdf = { onExportNote(item) },
-                                onMoveToTrash = { onTrashNote(item) }
-                            )
+                            renderNoteItem(item, false)
                         }
                     }
                 }
@@ -1001,4 +1039,178 @@ private fun EmptyLibraryPlaceholder(
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
     }
+}
+
+@Composable
+private fun SavedSearchBanner(
+    savedSearchNoteId: String,
+    title: String,
+    currentQuery: String,
+    parseHint: String?,
+    matchCount: Int,
+    onUpdateQuery: (String) -> Unit,
+    onOpenSearchNote: () -> Unit,
+    onClearFilter: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var editing by remember(savedSearchNoteId) { mutableStateOf(false) }
+    var draftQuery by remember(savedSearchNoteId, currentQuery) { mutableStateOf(currentQuery) }
+
+    Surface(
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Outlined.ManageSearch,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.secondary
+                    )
+                    Column {
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "$matchCount matching note${if (matchCount == 1) "" else "s"} • #searchString",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    OutlinedButton(onClick = { editing = !editing }) {
+                        Icon(
+                            imageVector = Icons.Outlined.Edit,
+                            contentDescription = null,
+                            modifier = Modifier.width(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(if (editing) "Hide" else "Edit Query")
+                    }
+                    TextButton(onClick = onOpenSearchNote) {
+                        Text("Note")
+                    }
+                    TextButton(onClick = onClearFilter) {
+                        Text("All Notes")
+                    }
+                }
+            }
+
+            if (editing) {
+                OutlinedTextField(
+                    value = draftQuery,
+                    onValueChange = { draftQuery = it },
+                    label = { Text("Saved search query") },
+                    placeholder = { Text("#course=DSP dateModified>=TODAY-7") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    TextButton(
+                        onClick = {
+                            draftQuery = currentQuery
+                            editing = false
+                        }
+                    ) {
+                        Text("Cancel")
+                    }
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Button(
+                        onClick = {
+                            onUpdateQuery(draftQuery)
+                            editing = false
+                        },
+                        enabled = draftQuery.isNotBlank()
+                    ) {
+                        Text("Apply Query")
+                    }
+                }
+            } else {
+                Text(
+                    text = if (currentQuery.isBlank()) "Empty query" else "Query: $currentQuery",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                )
+            }
+
+            if (!parseHint.isNullOrBlank()) {
+                Text(
+                    text = parseHint,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.tertiary
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SaveSearchDialog(
+    initialTitle: String,
+    initialQuery: String,
+    onDismiss: () -> Unit,
+    onConfirm: (title: String, query: String) -> Unit
+) {
+    var title by remember(initialTitle) { mutableStateOf(initialTitle) }
+    var query by remember(initialQuery) { mutableStateOf(initialQuery) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Save Search Note") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Creates a dynamic note with #savedSearch=true and #searchString in the current branch.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = { title = it },
+                    label = { Text("Saved search title") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    label = { Text("Query") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onConfirm(title, query) },
+                enabled = query.isNotBlank()
+            ) {
+                Text("Save")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
 }
