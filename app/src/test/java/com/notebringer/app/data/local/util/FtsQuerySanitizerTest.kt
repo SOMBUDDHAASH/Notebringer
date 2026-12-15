@@ -15,11 +15,11 @@ class FtsQuerySanitizerTest {
     @Test
     fun `latex expressions sanitize into safe prefix tokens`() {
         assertEquals(
-            "overline* AND text* AND rd*",
+            "overline* text* rd*",
             FtsQuerySanitizer.toPrefixQuery("\\overline{\\text{RD}}")
         )
         assertEquals(
-            "overline* AND rd*",
+            "overline* rd*",
             FtsQuerySanitizer.toPrefixQuery("\\overline{RD}")
         )
     }
@@ -27,7 +27,7 @@ class FtsQuerySanitizerTest {
     @Test
     fun `fts boolean keywords are lowercased so they do not act as operators`() {
         assertEquals(
-            "notes* AND and* AND or* AND not*",
+            "notes* and* or* not*",
             FtsQuerySanitizer.toPrefixQuery("Notes AND OR NOT")
         )
     }

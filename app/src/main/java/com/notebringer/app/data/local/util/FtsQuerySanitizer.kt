@@ -13,9 +13,11 @@ object FtsQuerySanitizer {
             .replace(nonTokenRegex, " ")
             .split(' ')
             .filter { it.isNotBlank() }
-            // Lowercasing prevents bare AND/OR/NOT/NEAR tokens from acting as FTS4 operators
+            // Space-separated prefix tokens mean implicit AND under both Android's Standard FTS4
+            // Query Syntax (where uppercase `AND` would match the literal word "and") and Enhanced
+            // Query Syntax, while lowercasing neutralizes boolean keywords in user input.
             .map { "${it.lowercase()}*" }
 
-        return tokens.takeIf { it.isNotEmpty() }?.joinToString(" AND ")
+        return tokens.takeIf { it.isNotEmpty() }?.joinToString(" ")
     }
 }
