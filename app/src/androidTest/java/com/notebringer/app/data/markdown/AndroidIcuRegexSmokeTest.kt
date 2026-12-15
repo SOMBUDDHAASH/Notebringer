@@ -63,9 +63,9 @@ class AndroidIcuRegexSmokeTest {
         assertTrue(ast.any { it is MarkdownBlock.CodeBlock })
 
         val links = SmartLinkDetector.detect(normalized.markdown)
-        assertTrue(links.any { it.type == SmartLinkType.URL && it.target.endsWith("Signal_(electronics)") })
-        assertTrue(links.any { it.type == SmartLinkType.PHONE })
-        assertTrue(links.any { it.type == SmartLinkType.DATE })
+        assertTrue(links.any { it.kind == SmartLinkKind.URL && it.targetUri.endsWith("Signal_(electronics)") })
+        assertTrue(links.any { it.kind == SmartLinkKind.PHONE })
+        assertTrue(links.any { it.kind == SmartLinkKind.DATE })
 
         val parsedQuery = TriliumSearchParser.parse("#course=DSP dateModified>=TODAY-7 \"control bus\"")
         assertNotNull(parsedQuery.expression)
